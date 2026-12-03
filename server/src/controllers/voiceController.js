@@ -34,6 +34,10 @@ import {
   formatDoctorDisplayName
 } from '../domain/languageManager.js';
 import { routeComplaintToDepartment } from '../domain/departmentRouting.js';
+import {
+  handleVoiceBookingTurn,
+  clearBookingState
+} from '../domain/voiceBookingWorkflow.js';
 
 /**
  * GET /api/voice/config
@@ -434,7 +438,7 @@ export async function voiceChat(req, res, next) {
               date: targetDate,
               slotId: targetSlotId,
               timeSlot: chosenTime,
-              reasonText: 'Booked via Voice Assistant',
+              reasonText: tokenData.reasonText || 'Booked via Voice Assistant',
               disclaimerAck: { acknowledged: true }
             },
             user: { uid: tokenData.userId }
@@ -457,6 +461,7 @@ export async function voiceChat(req, res, next) {
 
           let successMsg;
           if (bookingResult?.success) {
+            await clearBookingState(uid).catch(() => {});
             const refNum = bookingResult?.data?.appointmentId || bookingResult?.appointmentId || bookingResult?.data?.id || 'APT-CONFIRMED';
             const tokenNum = bookingResult?.data?.tokenNumber || bookingResult?.tokenNumber || 'T-001';
             successMsg = `Your appointment on ${targetDate} at ${chosenTime} with ${resolvedDocName} has been successfully confirmed! Reference Number: ${refNum}, Queue Token: ${tokenNum}.`;
@@ -649,6 +654,7 @@ export async function voiceChat(req, res, next) {
         }
       } else if (confirmed === false || negativeWords.some((w) => lower.includes(w))) {
         consumeConfirmToken(confirmToken);
+        await clearBookingState(uid).catch(() => {});
         const cancelMessages = {
           te: 'చర్య రద్దు చేయబడింది. నేను మీకు ఇంకేమైనా సహాయం చేయవచ్చా?',
           kn: 'ಕ್ರಮವನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ. ನಾನು ನಿಮಗೆ ಇನ್ನೇನು ಸಹಾಯ ಮಾಡಲಿ?',
@@ -676,6 +682,94 @@ export async function voiceChat(req, res, next) {
           })
         );
       }
+    }
+
+    // 3.5 Persistent Multi-Turn Appointment Booking Workflow
+    const bookingWorkflowResult = await handleVoiceBookingTurn({
+      userId: uid,
+      patientHealthId: selectedPatientHealthId,
+      message,
+      langCode,
+      confirmedFlag: confirmed,
+      confirmTokenFromReq: confirmToken,
+      executeCreateAppointment: async ({
+        patientHealthId: pHealthId,
+        doctorId: dId,
+        departmentId: deptId,
+        date: apptDate,
+        slotId: sId,
+        timeSlot: tSlot,
+        reasonText: rText
+      }) => {
+        const fakeReq = {
+          body: {
+            patientHealthId: pHealthId,
+            doctorId: dId,
+            departmentId: deptId,
+            date: apptDate,
+            slotId: sId,
+            slotIds: sId ? [sId] : [],
+            timeSlot: tSlot,
+            reasonText: rText,
+            disclaimerAck: { acknowledged: true }
+          },
+          user: { uid }
+        };
+        let bookingResult;
+        const fakeRes = {
+          status: (code) => ({
+            json: (data) => {
+              bookingResult = { code, ...data };
+            }
+          })
+        };
+        const fakeNext = (err) => {
+          bookingResult = {
+            success: false,
+            code: err?.code || 'BOOKING_FAILED',
+            message: err?.message || 'Failed to complete booking'
+          };
+        };
+        try {
+          await createAppointment(fakeReq, fakeRes, fakeNext);
+        } catch (createErr) {
+          bookingResult = {
+            success: false,
+            code: createErr?.code || 'BOOKING_FAILED',
+            message: createErr?.message || 'Failed to complete booking'
+          };
+        }
+        return bookingResult;
+      }
+    });
+
+    if (bookingWorkflowResult?.handled) {
+      const replyText = validateAndEnforceResponseLanguage(bookingWorkflowResult.message, langCode);
+      let audioBase64 = null;
+      if (env.SARVAM_API_KEY && replyText) {
+        try {
+          const synth = await synthesizeSpeech(replyText, {
+            languageCode: langCode,
+            speaker: req.body.speaker || DEFAULT_SPEAKER
+          });
+          audioBase64 = synth.audioBase64;
+        } catch (synthErr) {
+          console.warn('[VoiceChat] Speech synthesis error:', synthErr.message);
+        }
+      }
+      return res.status(200).json(
+        formatSuccessResponse({
+          userMessage: message,
+          message: replyText,
+          audioBase64,
+          actionPending: bookingWorkflowResult.actionPending || null,
+          confirmToken: bookingWorkflowResult.confirmToken || null,
+          actionExecuted: bookingWorkflowResult.actionExecuted || null,
+          actionCancelled: bookingWorkflowResult.actionCancelled || false,
+          result: bookingWorkflowResult.result || null,
+          language: langCode
+        })
+      );
     }
 
     // 4. Run AI Conversation via Gemini with Healthcare Tools
