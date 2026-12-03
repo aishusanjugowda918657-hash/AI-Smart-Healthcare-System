@@ -128,7 +128,11 @@ export async function runWithTools({ system = '', messages = [], tools = [], too
     return null;
   }
 
-  const model = getModelName();
+  const configuredModel = getModelName();
+  const fallbackModels = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
+  const candidateModels = [configuredModel, ...fallbackModels.filter((m) => m !== configuredModel)];
+  let modelIndex = 0;
+  let model = candidateModels[modelIndex];
   const sourcesCollector = [];
 
   try {
@@ -182,17 +186,33 @@ export async function runWithTools({ system = '', messages = [], tools = [], too
         config.systemInstruction = system;
       }
 
-      const req = aiClient.models.generateContent({
-        model,
-        contents,
-        config
-      });
+      let response;
+      while (true) {
+        try {
+          const req = aiClient.models.generateContent({
+            model,
+            contents,
+            config
+          });
 
-      const timeout = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini function call timeout')), GEMINI_TIMEOUT_MS)
-      );
+          const timeout = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Gemini function call timeout')), GEMINI_TIMEOUT_MS)
+          );
 
-      const response = await Promise.race([req, timeout]);
+          response = await Promise.race([req, timeout]);
+          break;
+        } catch (callErr) {
+          const errMsg = sanitizeError(callErr?.message || String(callErr));
+          const isModelError = /not found|404|NOT_FOUND|not supported|invalid.*model/i.test(errMsg);
+          if (isModelError && modelIndex + 1 < candidateModels.length) {
+            console.warn(`⚠️ Gemini model "${model}" failed (${errMsg}), falling back to "${candidateModels[modelIndex + 1]}"`);
+            modelIndex++;
+            model = candidateModels[modelIndex];
+            continue;
+          }
+          throw callErr;
+        }
+      }
       const candidate = response?.candidates?.[0];
       const functionCalls = (typeof response?.functionCalls === 'function' ? response.functionCalls() : response?.functionCalls) ||
         candidate?.content?.parts?.filter(p => p.functionCall).map(p => p.functionCall);

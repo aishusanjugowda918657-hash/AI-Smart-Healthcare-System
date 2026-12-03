@@ -33,6 +33,7 @@ import {
   validateAndEnforceResponseLanguage,
   formatDoctorDisplayName
 } from '../domain/languageManager.js';
+import { routeComplaintToDepartment } from '../domain/departmentRouting.js';
 
 /**
  * GET /api/voice/config
@@ -725,54 +726,18 @@ export async function voiceChat(req, res, next) {
       if (result?.actionRequired) {
         pendingAction = result;
       }
-      const isBookingAction = /\b(book|appointment|slot|schedule|ಬುಕ್|ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್|ಅಪಾಯಿಂಟ್ಮೆಂಟ್|अपॉइंटमेंट)\b/i.test(message) &&
-        !/\b(how|step|steps|guide|instructions|ವಿಧಾನ|ಕ್ರಮ|ಹೇಗೆ|तरीका|विधि|कैसे)\b/i.test(message);
-
       if (!aiResponseText) {
-        if (!isBookingAction && isHowToProcedureQuery(message)) {
-          const helpResult = searchHelp(message, langCode);
-          if (helpResult?.matched && helpResult.reply?.message) {
-            aiResponseText = helpResult.reply.message;
-          }
-        }
-        if (!aiResponseText) {
-          const defaultReplies = {
-            en: isBookingAction
-              ? 'Certainly. Please tell me what health problem or symptoms you are experiencing. I will help you find the appropriate department and available doctor.'
-              : 'I am here to help you. Which doctor or department would you like to see, or would you like to check token status or doctor timings?',
-            kn: 'ನಾನು ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಇಲ್ಲಿದ್ದೇನೆ. ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ, ಅಥವಾ ಟೋಕನ್ ಸ್ಥಿತಿ ಮತ್ತು ವೈದ್ಯರ ಸಮಯ ತಿಳಿಯಬೇಕೆ?',
-            te: 'నేను మీకు సహాయం చేయడానికి సిద్ధంగా ఉన్నాను. మీరు ఏ వైద్యుడిని లేదా విభాగాన్ని సంప్రదించాలనుకుంటున్నారు, లేదా టోకెన్ స్థితి లేదా డాక్టర్ సమయాలను తెలుసుకోవాలనుకుంటున్నారా?',
-            hi: 'मैं आपकी सहायता के लिए तैयार हूँ। आप किस डॉक्टर या विभाग से परामर्श लेना चाहते हैं, या टोकन स्थिति जानना चाहते हैं?',
-            ta: 'நான் உங்களுக்கு உதவ தயாராக உள்ளேன். நீங்கள் எந்த மருத்துவரை அணுக விரும்புகிறீர்கள்?'
-          };
-          const lk = langCode.split('-')[0];
-          aiResponseText = defaultReplies[lk] || defaultReplies.en;
-        }
+        aiResponseText = await buildIntelligentVoiceFallback(message, langCode, {
+          userId: uid,
+          selectedPatientHealthId
+        });
       }
     } catch (err) {
       console.warn('[VoiceChat] Gemini tool execution error:', err.message);
-      const isBookingAction = /\b(book|appointment|slot|schedule|ಬುಕ್|ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್|ಅಪಾಯಿಂಟ್ಮೆಂಟ್|अपॉइंटमेंट)\b/i.test(message) &&
-        !/\b(how|step|steps|guide|instructions|ವಿಧಾನ|ಕ್ರಮ|ಹೇಗೆ|तरीका|विधि|कैसे)\b/i.test(message);
-
-      if (!isBookingAction && isHowToProcedureQuery(message)) {
-        const helpResult = searchHelp(message, langCode);
-        if (helpResult?.matched && helpResult.reply?.message) {
-          aiResponseText = helpResult.reply.message;
-        }
-      }
-      if (!aiResponseText) {
-        const fallbackReplies = {
-          en: isBookingAction
-            ? 'Certainly. Please tell me what health problem or symptoms you are experiencing. I will help you find the appropriate department and available doctor.'
-            : 'I am here to help you. Would you like to book an appointment, check your token, or view doctor timings?',
-          kn: 'ನಾನು ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಇಲ್ಲಿದ್ದೇನೆ. ನೀವು ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಲು, ಟೋಕನ್ ಪರಿಶೀಲಿಸಲು ಅಥವಾ ವೈದ್ಯರ ಸಮಯ ತಿಳಿಯಲು ಬಯಸುವಿರಾ?',
-          te: 'నేను మీకు సహాయం చేయడానికి సిద్ధంగా ఉన్నాను. మీరు అపాయింట్‌మెంట్ బుక్ చేసుకోవాలనుకుంటున్నారా, లేదా టోకెన్ స్థితి లేదా డాక్టర్ సమయాలు చూడాలనుకుంటున్నారా?',
-          hi: 'मैं आपकी सहायता के लिए तैयार हूँ। क्या आप अपॉइंटमेंट बुक करना चाहते हैं, या टोकन स्थिति देखना चाहते हैं?',
-          ta: 'நான் உங்களுக்கு உதவ தயாராக உள்ளேன். நீங்கள் அப்பாயிண்ட்மெண்ட் முன்பதிவு செய்ய விரும்புகிறீர்களா?'
-        };
-        const lk = langCode.split('-')[0];
-        aiResponseText = fallbackReplies[lk] || fallbackReplies.en;
-      }
+      aiResponseText = await buildIntelligentVoiceFallback(message, langCode, {
+        userId: uid,
+        selectedPatientHealthId
+      });
     }
 
     // 5. Response Language Validation & Corruption Guard
@@ -805,4 +770,122 @@ export async function voiceChat(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+/**
+ * Intelligent database-backed fallback when Gemini tool-calling returns empty or fails.
+ */
+async function buildIntelligentVoiceFallback(message, langCode, { userId, selectedPatientHealthId }) {
+  const lk = (langCode || 'en-IN').split('-')[0];
+  const text = String(message || '').trim();
+  const lower = text.toLowerCase();
+
+  const isHowTo =
+    /(how|step|steps|guide|instructions)/i.test(lower) ||
+    /(ವಿಧಾನ|ಕ್ರಮ|ಹೇಗೆ|ఎలా|విధానం|कैसे|तरीका|विधि|எப்படி)/.test(text);
+  const isBookingAction =
+    (/\b(book|appointment|slot|schedule)\b/i.test(lower) ||
+      /(ಬುಕ್|ಅಪಾಯಿಂಟ್|ಅಪಾರ್ಟ್ಮೆಂಟ್|ಬುಕಿಂಗ್|అపాయింట్|బుక్|अपॉइंटमेंट|अपार्टमेंट|बुक|முன்பதிவு|அப்பாயிண்ட்மெண்ட்)/.test(text)) &&
+    !isHowTo;
+
+  if (!isBookingAction && isHowToProcedureQuery(text)) {
+    const helpResult = searchHelp(text, langCode);
+    if (helpResult?.matched && helpResult.reply?.message) {
+      return helpResult.reply.message;
+    }
+  }
+
+  // Direct DB intents: token status / wait time
+  if (/\b(token|queue|wait)\b/i.test(lower) || /(ಟೋಕನ್|ಕ್ಯೂ|ಸರದಿ|టోకెన్|క్యూ|टोकन|कतार|டோக்கன்|வரிசை)/.test(text)) {
+    try {
+      const tokenRes = await executePatientChatTool('get_token_status', {}, { userId, selectedPatientHealthId });
+      if (tokenRes?.hasActiveToken) {
+        const doc = formatDoctorDisplayName(tokenRes.doctorName || 'Doctor');
+        const templates = {
+          en: `Your active token is #${tokenRes.tokenNumber} with ${doc} (Status: ${tokenRes.status}). Estimated wait time is ${tokenRes.estimatedWaitMinutes ?? 0} minutes.`,
+          kn: `ನಿಮ್ಮ ಸಕ್ರಿಯ ಟೋಕನ್ ಸಂಖ್ಯೆ #${tokenRes.tokenNumber} (${doc}, ಸ್ಥಿತಿ: ${tokenRes.status}). ಅಂದಾಜು ಕಾಯುವ ಸಮಯ ${tokenRes.estimatedWaitMinutes ?? 0} ನಿಮಿಷಗಳು.`,
+          te: `మీ యాక్టివ్ టోకెన్ నంబర్ #${tokenRes.tokenNumber} (${doc}, స్థితి: ${tokenRes.status}). అంచనా వేచి ఉండే సమయం ${tokenRes.estimatedWaitMinutes ?? 0} నిమిషాలు.`,
+          hi: `आपका सक्रिय टोकन नंबर #${tokenRes.tokenNumber} है (${doc}, स्थिति: ${tokenRes.status})। अनुमानित प्रतीक्षा समय ${tokenRes.estimatedWaitMinutes ?? 0} मिनट है।`,
+          ta: `உங்கள் டோக்கன் எண் #${tokenRes.tokenNumber} (${doc}, நிலை: ${tokenRes.status}). கணிக்கப்பட்ட காத்திருப்பு நேரம் ${tokenRes.estimatedWaitMinutes ?? 0} நிமிடங்கள்.`
+        };
+        return templates[lk] || templates.en;
+      }
+      const noToken = {
+        en: 'You do not have an active queue token right now. Would you like to book an appointment?',
+        kn: 'ನಿಮಗೆ ಸದ್ಯಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಟೋಕನ್ ಇಲ್ಲ. ನೀವು ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಲು ಬಯಸುವಿರಾ?',
+        te: 'మీకు ప్రస్తుతం యాక్టివ్ టోకెన్ ఏదీ లేదు. మీరు అపాయింట్‌మెంట్ బుక్ చేసుకోవాలనుకుంటున్నారా?',
+        hi: 'आपके पास अभी कोई सक्रिय टोकन नहीं है। क्या आप अपॉइंटमेंट बुक करना चाहेंगे?',
+        ta: 'உங்களிடம் தற்போது செயலில் உள்ள டோக்கன் இல்லை. அப்பாயிண்ட்மெண்ட் முன்பதிவு செய்ய விரும்புகிறீர்களா?'
+      };
+      return noToken[lk] || noToken.en;
+    } catch (_) {}
+  }
+
+  // Direct DB intents: prescriptions
+  if (/\b(prescription|medicine|medicines|tablet)\b/i.test(lower) || /(ಪ್ರಿಸ್ಕ್ರಿಪ್ಷನ್|ಔಷಧಿ|ಮಾತ್ರೆ|మందులు|प्रिस्क्रिप्शन|दवा|மருந்து)/.test(text)) {
+    try {
+      const rxRes = await executePatientChatTool('get_prescriptions', {}, { userId, selectedPatientHealthId });
+      if (rxRes?.count > 0 && Array.isArray(rxRes.prescriptions)) {
+        const latest = rxRes.prescriptions[0];
+        const doc = formatDoctorDisplayName(latest.doctorName || 'Doctor');
+        const medNames = (latest.medicines || []).map((m) => m.name).filter(Boolean).join(', ') || 'prescribed medicines';
+        const templates = {
+          en: `You have ${rxRes.count} prescription(s). Latest from ${doc}: ${medNames}.`,
+          kn: `ನಿಮ್ಮಲ್ಲಿ ${rxRes.count} ಪ್ರಿಸ್ಕ್ರಿಪ್ಷನ್‌ಗಳಿವೆ. ಇತ್ತೀಚಿನದು ${doc} ಅವರಿಂದ: ${medNames}.`,
+          te: `మీకు ${rxRes.count} ప్రిస్క్రిప్షన్(లు) ఉన్నాయి. తాజాది ${doc} నుండి: ${medNames}.`,
+          hi: `आपके पास ${rxRes.count} प्रिस्क्रिप्शन हैं। नवीनतम ${doc} द्वारा: ${medNames}।`,
+          ta: `உங்களிடம் ${rxRes.count} மருந்துச்சீட்டுகள் உள்ளன. சமீபத்தியது ${doc}: ${medNames}.`
+        };
+        return templates[lk] || templates.en;
+      }
+    } catch (_) {}
+  }
+
+  // Symptom detection -> route to department & query active doctors in DB
+  const hasSymptomHint =
+    /(fever|cold|cough|pain|headache|skin|rash|chest|stomach|vomit|dizz|dental|tooth|eye|ear|throat|heart|bp|sugar)/i.test(lower) ||
+    /(ಜ್ವರ|ಶೀತ|ಕೆಮ್ಮು|ನೋವು|ತಲೆನೋವು|ಚರ್ಮ|ವಾಂತಿ|ಹೊಟ್ಟೆ|ಹೃದಯ|ಜ್ವರ|జ్వరం|దగ్గు|నొప్పి|తలనొప్పి|बुखार|खांसी|दर्द|जुकाम|காய்ச்சல்|வலி|இருமல்)/.test(text);
+
+  if (hasSymptomHint) {
+    try {
+      const routing = routeComplaintToDepartment(text, {}, lk);
+      if (routing?.isEmergency) {
+        return routing.message;
+      }
+      const deptId = routing?.recommendedDepartment?.id || 'dept-gen';
+      const deptName = routing?.recommendedDepartment?.name || 'General Medicine';
+      const docRes = await executePatientChatTool('get_available_doctors', { department: deptId }, { userId, selectedPatientHealthId });
+      const doctors = (docRes?.doctors || []).slice(0, 3).map((d) => formatDoctorDisplayName(d.name)).join(', ');
+      if (doctors) {
+        const templates = {
+          en: `${routing.rationale || `I recommend ${deptName}.`} Available doctors: ${doctors}. Which doctor and time slot would you prefer?`,
+          kn: `${routing.rationale || `${deptName} ವಿಭಾಗವನ್ನು ಶಿಫಾರಸು ಮಾಡುತ್ತೇನೆ.`} ಲಭ್ಯವಿರುವ ವೈದ್ಯರು: ${doctors}. ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಮತ್ತು ಯಾವ ಸಮಯವನ್ನು ಆಯ್ಕೆ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ?`,
+          te: `${routing.rationale || `${deptName} విభాగాన్ని సిఫార్సు చేస్తున్నాను.`} అందుబాటులో ఉన్న వైద్యులు: ${doctors}. మీరు ఏ వైద్యుడిని మరియు ఏ సమయాన్ని కోరుకుంటున్నారు?`,
+          hi: `${routing.rationale || `मैं ${deptName} विभाग की सलाह देता हूँ।`} उपलब्ध डॉक्टर: ${doctors}। आप किस डॉक्टर और समय का स्लॉट चाहते हैं?`,
+          ta: `${routing.rationale || `${deptName} துறையை பரிந்துரைக்கிறேன்.`} கிடைக்கும் மருத்துவர்கள்: ${doctors}. எந்த மருத்துவர் மற்றும் நேரத்தை விரும்புகிறீர்கள்?`
+        };
+        return templates[lk] || templates.en;
+      }
+    } catch (_) {}
+  }
+
+  if (isBookingAction) {
+    const bookingIntake = {
+      en: 'Certainly. Please tell me what health problem or symptoms you are experiencing. I will help you find the appropriate department and available doctor.',
+      kn: 'ಖಂಡಿತ. ದಯವಿಟ್ಟು ನಿಮಗೆ ಯಾವ ಆರೋಗ್ಯ ಸಮಸ್ಯೆ ಅಥವಾ ರೋಗಲಕ್ಷಣಗಳಿವೆ ಎಂದು ತಿಳಿಸಿ. ಸೂಕ್ತ ವಿಭಾಗ ಮತ್ತು ಲಭ್ಯವಿರುವ ವೈದ್ಯರನ್ನು ಹುಡುಕಲು ನಾನು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ.',
+      te: 'తప్పకుండా. దయచేసి మీకు ఏ ఆరోగ్య సమస్య లేదా లక్షణాలు ఉన్నాయో చెప్పండి. సరైన విభాగం మరియు అందుబాటులో ఉన్న వైద్యుడిని కనుగొనడంలో నేను సహాయం చేస్తాను.',
+      hi: 'बिल्कुल। कृपया बताएं कि आपको क्या स्वास्थ्य समस्या या लक्षण हैं। मैं आपको सही विभाग और उपलब्ध डॉक्टर खोजने में मदद करूँगा।',
+      ta: 'நிச்சயமாக. உங்களுக்கு என்ன உடல்நலப் பிரச்சனை அல்லது அறிகுறிகள் உள்ளன என்பதைக் கூறுங்கள். சரியான துறை மற்றும் மருத்துவரைக் கண்டறிய உதவுகிறேன்.'
+    };
+    return bookingIntake[lk] || bookingIntake.en;
+  }
+
+  const defaultReplies = {
+    en: 'I am here to help you. Which doctor or department would you like to see, or would you like to check token status or doctor timings?',
+    kn: 'ನಾನು ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಇಲ್ಲಿದ್ದೇನೆ. ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಭೇಟಿ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ, ಅಥವಾ ಟೋಕನ್ ಸ್ಥಿತಿ ಮತ್ತು ವೈದ್ಯರ ಸಮಯ ತಿಳಿಯಬೇಕೆ?',
+    te: 'నేను మీకు సహాయం చేయడానికి సిద్ధంగా ఉన్నాను. మీరు ఏ వైద్యుడిని లేదా విభాగాన్ని సంప్రదించాలనుకుంటున్నారు, లేదా టోకెన్ స్థితి లేదా డాక్టర్ సమయాలను తెలుసుకోవాలనుకుంటున్నారా?',
+    hi: 'मैं आपकी सहायता के लिए तैयार हूँ। आप किस डॉक्टर या विभाग से परामर्श लेना चाहते हैं, या टोकन स्थिति जानना चाहते हैं?',
+    ta: 'நான் உங்களுக்கு உதவ தயாராக உள்ளேன். நீங்கள் எந்த மருத்துவரை அணுக விரும்புகிறீர்கள்?'
+  };
+  return defaultReplies[lk] || defaultReplies.en;
 }
