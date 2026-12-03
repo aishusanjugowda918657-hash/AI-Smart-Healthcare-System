@@ -40,6 +40,10 @@ import { getMyStaffShift } from './controllers/adminShiftController.js';
 
 const app = express();
 
+// Render terminates TLS and forwards one trusted proxy hop.
+// Required so express-rate-limit can safely read X-Forwarded-For.
+app.set('trust proxy', 1);
+
 // Global Middlewares
 app.use(helmet());
 
