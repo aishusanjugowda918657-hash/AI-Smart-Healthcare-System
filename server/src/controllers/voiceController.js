@@ -780,6 +780,10 @@ async function buildIntelligentVoiceFallback(message, langCode, { userId, select
   const text = String(message || '').trim();
   const lower = text.toLowerCase();
 
+  const hasSymptomHint = (t, l) =>
+    /(fever|cold|cough|pain|headache|skin|rash|chest|stomach|vomit|dizz|dental|tooth|eye|ear|throat|heart|bp|sugar|infection|allergy|injury|fracture)/i.test(l) ||
+    /(ಜ್ವರ|ಶೀತ|ಕೆಮ್ಮು|ನೋವು|ತಲೆನೋವು|ಚರ್ಮ|ವಾಂತಿ|ಹೊಟ್ಟೆ|ಹೃದಯ|జ్వరం|దగ్గు|నొప్పి|తలనొప్పి|बुखार|खांसी|दर्द|जुकाम|காய்ச்சல்|வலி|இருமல்)/.test(t);
+
   const isHowTo =
     /(how|step|steps|guide|instructions)/i.test(lower) ||
     /(ವಿಧಾನ|ಕ್ರಮ|ಹೇಗೆ|ఎలా|విధానం|कैसे|तरीका|विधि|எப்படி)/.test(text);
@@ -841,12 +845,34 @@ async function buildIntelligentVoiceFallback(message, langCode, { userId, select
     } catch (_) {}
   }
 
-  // Symptom detection -> route to department & query active doctors in DB
-  const hasSymptomHint =
-    /(fever|cold|cough|pain|headache|skin|rash|chest|stomach|vomit|dizz|dental|tooth|eye|ear|throat|heart|bp|sugar)/i.test(lower) ||
-    /(ಜ್ವರ|ಶೀತ|ಕೆಮ್ಮು|ನೋವು|ತಲೆನೋವು|ಚರ್ಮ|ವಾಂತಿ|ಹೊಟ್ಟೆ|ಹೃದಯ|ಜ್ವರ|జ్వరం|దగ్గు|నొప్పి|తలనొప్పి|बुखार|खांसी|दर्द|जुकाम|காய்ச்சல்|வலி|இருமல்)/.test(text);
+  // Direct DB intents: doctor timings / schedule / departments
+  if (
+    /\b(timing|timings|schedule|hours|opd|doctor|doctors|department|departments|available)\b/i.test(lower) ||
+    /(ಸಮಯ|ವೈದ್ಯರು|ವಿಭಾಗ|సమయం|వైద్యులు|విభాగం|समय|डॉक्टर|विभाग|நேரம்|மருத்துவர்)/.test(text)
+  ) {
+    if (!hasSymptomHint(text, lower) && !isBookingAction) {
+      try {
+        const docRes = await executePatientChatTool('get_available_doctors', { departmentId: 'dept-gen' }, { userId, selectedPatientHealthId });
+        const doctors = (docRes?.doctors || []).slice(0, 4);
+        if (doctors.length > 0) {
+          const summary = doctors
+            .map((d) => `${formatDoctorDisplayName(d.doctorName || d.name)} (${d.departmentName || 'General Medicine'}, ${d.timings || '09:00 AM - 05:00 PM'})`)
+            .join('; ');
+          const templates = {
+            en: `Here are the available doctors and timings: ${summary}. Would you like to book an appointment with any of them?`,
+            kn: `ಲಭ್ಯವಿರುವ ವೈದ್ಯರು ಮತ್ತು ಸಮಯಗಳು: ${summary}. ನೀವು ಯಾರೊಂದಿಗಾದರೂ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಲು ಬಯಸುವಿರಾ?`,
+            te: `అందుబాటులో ఉన్న వైద్యులు మరియు సమయాలు: ${summary}. మీరు వీరిలో ఎవరితోనైనా అపాయింట్‌మెంట్ బుక్ చేసుకోవాలనుకుంటున్నారా?`,
+            hi: `उपलब्ध डॉक्टर और समय: ${summary}। क्या आप इनमें से किसी के साथ अपॉइंटमेंट बुक करना चाहेंगे?`,
+            ta: `கிடைக்கும் மருத்துவர்கள் மற்றும் நேரங்கள்: ${summary}. இவர்களில் ஒருவருடன் அப்பாயிண்ட்மெண்ட் முன்பதிவு செய்ய விரும்புகிறீர்களா?`
+          };
+          return templates[lk] || templates.en;
+        }
+      } catch (_) {}
+    }
+  }
 
-  if (hasSymptomHint) {
+  // Symptom detection -> route to department & query active doctors + slots in DB
+  if (hasSymptomHint(text, lower)) {
     try {
       const routing = routeComplaintToDepartment(text, {}, lk);
       if (routing?.isEmergency) {
@@ -854,15 +880,25 @@ async function buildIntelligentVoiceFallback(message, langCode, { userId, select
       }
       const deptId = routing?.recommendedDepartment?.id || 'dept-gen';
       const deptName = routing?.recommendedDepartment?.name || 'General Medicine';
-      const docRes = await executePatientChatTool('get_available_doctors', { department: deptId }, { userId, selectedPatientHealthId });
-      const doctors = (docRes?.doctors || []).slice(0, 3).map((d) => formatDoctorDisplayName(d.name)).join(', ');
+      const docRes = await executePatientChatTool('get_available_doctors', { departmentId: deptId }, { userId, selectedPatientHealthId });
+      const doctorList = (docRes?.doctors || []).slice(0, 3);
+      const doctors = doctorList.map((d) => formatDoctorDisplayName(d.doctorName || d.name)).filter(Boolean).join(', ');
       if (doctors) {
+        let slotInfo = '';
+        try {
+          const firstDoc = doctorList[0];
+          const slotRes = await executePatientChatTool('get_available_slots', { doctorId: firstDoc.doctorId }, { userId, selectedPatientHealthId });
+          const slots = (slotRes?.availableSlots || []).slice(0, 4).map((s) => s.displayTime || s.timeSlot).filter(Boolean);
+          if (slots.length > 0) {
+            slotInfo = ` (${formatDoctorDisplayName(firstDoc.doctorName || firstDoc.name)} slots: ${slots.join(', ')})`;
+          }
+        } catch (_) {}
         const templates = {
-          en: `${routing.rationale || `I recommend ${deptName}.`} Available doctors: ${doctors}. Which doctor and time slot would you prefer?`,
-          kn: `${routing.rationale || `${deptName} ವಿಭಾಗವನ್ನು ಶಿಫಾರಸು ಮಾಡುತ್ತೇನೆ.`} ಲಭ್ಯವಿರುವ ವೈದ್ಯರು: ${doctors}. ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಮತ್ತು ಯಾವ ಸಮಯವನ್ನು ಆಯ್ಕೆ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ?`,
-          te: `${routing.rationale || `${deptName} విభాగాన్ని సిఫార్సు చేస్తున్నాను.`} అందుబాటులో ఉన్న వైద్యులు: ${doctors}. మీరు ఏ వైద్యుడిని మరియు ఏ సమయాన్ని కోరుకుంటున్నారు?`,
-          hi: `${routing.rationale || `मैं ${deptName} विभाग की सलाह देता हूँ।`} उपलब्ध डॉक्टर: ${doctors}। आप किस डॉक्टर और समय का स्लॉट चाहते हैं?`,
-          ta: `${routing.rationale || `${deptName} துறையை பரிந்துரைக்கிறேன்.`} கிடைக்கும் மருத்துவர்கள்: ${doctors}. எந்த மருத்துவர் மற்றும் நேரத்தை விரும்புகிறீர்கள்?`
+          en: `${routing.rationale || `I recommend ${deptName}.`} Available doctors: ${doctors}${slotInfo}. Which doctor and time slot would you prefer?`,
+          kn: `${routing.rationale || `${deptName} ವಿಭಾಗವನ್ನು ಶಿಫಾರಸು ಮಾಡುತ್ತೇನೆ.`} ಲಭ್ಯವಿರುವ ವೈದ್ಯರು: ${doctors}${slotInfo}. ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಮತ್ತು ಯಾವ ಸಮಯವನ್ನು ಆಯ್ಕೆ ಮಾಡಲು ಬಯಸುತ್ತೀರಿ?`,
+          te: `${routing.rationale || `${deptName} విభాగాన్ని సిఫార్సు చేస్తున్నాను.`} అందుబాటులో ఉన్న వైద్యులు: ${doctors}${slotInfo}. మీరు ఏ వైద్యుడిని మరియు ఏ సమయాన్ని కోరుకుంటున్నారు?`,
+          hi: `${routing.rationale || `मैं ${deptName} विभाग की सलाह देता हूँ।`} उपलब्ध डॉक्टर: ${doctors}${slotInfo}। आप किस डॉक्टर और समय का स्लॉट चाहते हैं?`,
+          ta: `${routing.rationale || `${deptName} துறையை பரிந்துரைக்கிறேன்.`} கிடைக்கும் மருத்துவர்கள்: ${doctors}${slotInfo}. எந்த மருத்துவர் மற்றும் நேரத்தை விரும்புகிறீர்கள்?`
         };
         return templates[lk] || templates.en;
       }
