@@ -441,7 +441,13 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
         playAudioResponse(data.audioBase64, replyText);
       } catch (err) {
         console.error('[useVoiceAssistant] Voice turn failed:', err);
-        const errorText = err.response?.data?.message || (err.response?.status === 413 ? 'Audio was too large. Please tap the mic and speak briefly.' : 'I am currently unable to process your voice request. Please try again.');
+        const errorText =
+          err.response?.data?.message ||
+          (err.response?.status === 413
+            ? 'Audio was too large. Please tap the mic and speak briefly.'
+            : err.message && !err.response
+              ? err.message
+              : 'I am currently unable to process your voice request. Please try again.');
         setMessages((prev) => [
           ...prev,
           {
