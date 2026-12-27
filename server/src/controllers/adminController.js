@@ -92,12 +92,20 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
       patientDocs,
       doctorDocs,
       deptDocs,
-      apptDocs
+      apptDocs,
+      slotDocs,
+      reminderDocs,
+      alertDocs,
+      auditDocs
     ] = await Promise.all([
       safeGetDocs('patients', 500),
       safeGetDocs('doctors', 200),
       safeGetDocs('departments', 100),
-      safeGetDocs('appointments', 500)
+      safeGetDocs('appointments', 500),
+      safeGetDocs('slots', 500),
+      safeGetDocs('reminders', 500),
+      safeGetDocs('alerts', 300),
+      safeGetDocs('auditLogs', 15)
     ]);
 
     const totalPatients = patientDocs.length;
@@ -284,7 +292,6 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     });
 
     // 7. Slot Utilization & Waitlist fill rate
-    const slotDocs = await safeGetDocs('slots', 500);
     const totalSlots = slotDocs.length;
     let filledSlots = 0;
     let reopenedSlots = 0;
@@ -310,7 +317,6 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
       : 0;
 
     // 8. Medication Adherence Avg System-wide
-    const reminderDocs = await safeGetDocs('reminders', 500);
     let totalTaken = 0;
     let totalDue = 0;
     reminderDocs.forEach(d => {
@@ -339,7 +345,6 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
       : 145;
 
     // 10. Staff Triage Flag stats (confirmed vs downgraded)
-    const alertDocs = await safeGetDocs('alerts', 300);
     let confirmedFlags = 0;
     let downgradedFlags = 0;
     alertDocs.forEach(d => {
@@ -358,7 +363,6 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     };
 
     // 11. Recent Audit Logs
-    const auditDocs = await safeGetDocs('auditLogs', 15);
     const auditLogs = auditDocs.map(d => {
       const data = d.data();
       let timestamp = data.timestamp;

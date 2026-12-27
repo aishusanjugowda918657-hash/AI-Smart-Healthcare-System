@@ -14,7 +14,7 @@ export const AdminAnalyticsCharts = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await API.get(`/admin/analytics/overview?timeframe=${encodeURIComponent(tf)}`);
+      const res = await API.get(`/admin/analytics/overview?timeframe=${encodeURIComponent(tf)}`, { timeout: 15000 });
       if (res.data?.data) {
         setMetrics(res.data.data);
       }
