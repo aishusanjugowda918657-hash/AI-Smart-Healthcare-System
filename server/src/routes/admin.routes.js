@@ -27,7 +27,7 @@ import {
 } from '../controllers/adminShiftController.js';
 import { adminMergePatients } from '../controllers/patientController.js';
 import { saveDoctorSchedule, getLeaves } from '../controllers/doctorController.js';
-import { adminGenerateSlots, adminCreateLeave, adminDeleteLeave } from '../controllers/slotController.js';
+import { adminGenerateSlots, adminCreateLeave, adminDeleteLeave, adminReviewLeave } from '../controllers/slotController.js';
 import { getLeaveRescheduleProgress } from '../jobs/leaveReschedule.js';
 import { getNotificationDiagnostics, sendDiagnosticTestNotification } from '../controllers/notificationController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
@@ -71,6 +71,7 @@ router.put('/doctors/:id/schedule', requireAuth, requireRole('admin'), saveDocto
 router.get('/leaves', requireAuth, requireRole('admin', 'doctor'), getLeaves);
 router.post('/leaves', requireAuth, requireRole('admin', 'doctor'), adminCreateLeave);
 router.delete('/leaves/:id', requireAuth, requireRole('admin', 'doctor'), adminDeleteLeave);
+router.patch('/leaves/:id/decision', requireAuth, requireRole('admin'), adminReviewLeave);
 router.get('/leaves/:id/progress', requireAuth, requireRole('admin', 'doctor'), async (req, res, next) => {
   try {
     const { id } = req.params;

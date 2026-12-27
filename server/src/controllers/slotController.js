@@ -386,6 +386,7 @@ export const adminCreateLeave = async (req, res, next) => {
     }
 
     const leaveId = `leave_${Date.now()}`;
+    const initialApprovalStatus = req.user?.role === 'admin' ? 'approved' : 'pending';
     const leaveDoc = {
       id: leaveId,
       doctorId,
@@ -397,6 +398,7 @@ export const adminCreateLeave = async (req, res, next) => {
       toAt,
       reason,
       status: ['planned', 'same_day'].includes(status) ? status : 'planned',
+      approvalStatus: initialApprovalStatus,
       processed: false,
       createdBy: req.user ? req.user.uid : 'admin',
       createdAt: new Date()
@@ -544,6 +546,109 @@ export const adminDeleteLeave = async (req, res, next) => {
 
     res.status(200).json(formatSuccessResponse({
       message: `Leave '${id}' deleted successfully.`
+    }));
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/admin/leaves/:id/decision
+ * Approve or reject a doctor leave request
+ */
+export const adminReviewLeave = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { decision, rejectionReason = '' } = req.body || {};
+    const normalizedDecision = String(decision || '').trim().toLowerCase();
+
+    if (!['approved', 'rejected'].includes(normalizedDecision)) {
+      throw new AppError('VALIDATION_ERROR', "decision must be 'approved' or 'rejected'.", 400);
+    }
+
+    const db = assertDbConnected();
+    const leaveRef = db.collection('leaves').doc(id);
+    const leaveSnap = await leaveRef.get();
+
+    if (!leaveSnap.exists) {
+      throw new AppError('NOT_FOUND', `Leave document '${id}' not found.`, 404);
+    }
+
+    const leaveData = leaveSnap.data();
+
+    await leaveRef.update({
+      approvalStatus: normalizedDecision,
+      reviewedBy: req.user?.uid || 'admin',
+      reviewedAt: new Date(),
+      ...(normalizedDecision === 'rejected' && rejectionReason ? { rejectionReason } : {})
+    });
+
+    // If rejected, unblock any slots that were blocked by this leave (excluding other active approved/pending leaves)
+    if (normalizedDecision === 'rejected' && leaveData.doctorId && leaveData.fromAt) {
+      const fromDate = leaveData.fromAt.split('T')[0];
+      const toDate = (leaveData.toAt || leaveData.fromAt).split('T')[0];
+
+      const docSnap = await db.collection('doctors').doc(leaveData.doctorId).get();
+      const schedule = (docSnap.exists && docSnap.data().schedule) || {
+        slotMinutes: 10,
+        bufferEverySlots: 6,
+        weekly: [
+          { dayOfWeek: 1, sessions: [{ start: '09:00', end: '13:00' }, { start: '14:00', end: '17:00' }] },
+          { dayOfWeek: 2, sessions: [{ start: '09:00', end: '13:00' }, { start: '14:00', end: '17:00' }] },
+          { dayOfWeek: 3, sessions: [{ start: '09:00', end: '13:00' }, { start: '14:00', end: '17:00' }] },
+          { dayOfWeek: 4, sessions: [{ start: '09:00', end: '13:00' }, { start: '14:00', end: '17:00' }] },
+          { dayOfWeek: 5, sessions: [{ start: '09:00', end: '13:00' }, { start: '14:00', end: '17:00' }] }
+        ],
+        lunch: { start: '13:00', end: '14:00' }
+      };
+
+      const allLeavesSnap = await db.collection('leaves').where('doctorId', '==', leaveData.doctorId).get();
+      const activeLeaves = allLeavesSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((l) => l.id !== id && l.approvalStatus !== 'rejected');
+
+      const targetDates = [fromDate];
+      if (toDate !== fromDate) targetDates.push(toDate);
+
+      for (const dStr of targetDates) {
+        const existingSnap = await db
+          .collection('slots')
+          .where('doctorId', '==', leaveData.doctorId)
+          .where('date', '==', dStr)
+          .get();
+
+        const existingSlots = existingSnap.docs.map((s) => ({ id: s.id, ...s.data() }));
+        const regenerated = generateSlotsForDoctorDate({
+          doctorId: leaveData.doctorId,
+          date: dStr,
+          schedule,
+          leaves: activeLeaves,
+          existingSlots
+        });
+
+        if (regenerated.length > 0) {
+          const batch = db.batch();
+          regenerated.forEach((s) => {
+            batch.set(db.collection('slots').doc(s.id), { ...s, updatedAt: new Date() }, { merge: true });
+          });
+          await batch.commit();
+        }
+      }
+    }
+
+    await writeAuditLog({
+      actorUid: req.user?.uid || 'admin',
+      actorRole: req.user?.role || 'admin',
+      action: normalizedDecision === 'approved' ? 'APPROVE_DOCTOR_LEAVE' : 'REJECT_DOCTOR_LEAVE',
+      targetType: 'leave',
+      targetId: id,
+      requestId: req.requestId
+    });
+
+    return res.status(200).json(formatSuccessResponse({
+      message: `Leave request ${normalizedDecision}.`,
+      leaveId: id,
+      approvalStatus: normalizedDecision
     }));
   } catch (error) {
     next(error);
