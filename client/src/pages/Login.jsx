@@ -47,9 +47,10 @@ export const Login = () => {
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
   const [showDemoDrawer, setShowDemoDrawer] = useState(true);
 
-  const { currentUser, userRole, login, noRoleError, clearStaleSession, loading: authLoading } = useAuth();
+  const { currentUser, userRole, login, sendPasswordReset, noRoleError, clearStaleSession, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
   const isDemo =
@@ -155,14 +156,33 @@ export const Login = () => {
     });
   };
 
-  const handleForgotPassword = () => {
+  const handleForgotPassword = async () => {
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      setError('Please enter your email address to reset password.');
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setInfoMessage('');
+      setError('Please enter a valid email address to receive a password reset link.');
       return;
     }
+
     setError('');
-    setInfoMessage(`Password reset request submitted for ${cleanEmail}. Please check your email.`);
+    setInfoMessage('');
+    setResetSending(true);
+    try {
+      await sendPasswordReset(cleanEmail);
+      setInfoMessage(`Password reset link sent to ${cleanEmail}. Please check your inbox and spam folder.`);
+    } catch (err) {
+      console.error('Password reset error:', err);
+      const code = err?.code || '';
+      if (code.includes('user-not-found')) {
+        setError('No account found with this email address.');
+      } else if (code.includes('too-many-requests')) {
+        setError('Too many reset requests. Please wait a few minutes and try again.');
+      } else {
+        setError(mapAuthError(err));
+      }
+    } finally {
+      setResetSending(false);
+    }
   };
 
   const displayError = error || (noRoleError ? noRoleError : '');
@@ -213,9 +233,10 @@ export const Login = () => {
               <button
                 type="button"
                 onClick={handleForgotPassword}
-                className="text-xs font-semibold text-brand-600 hover:text-brand-700"
+                disabled={resetSending}
+                className="text-xs font-semibold text-brand-600 hover:text-brand-700 disabled:opacity-50"
               >
-                Forgot Password?
+                {resetSending ? 'Sending link...' : 'Forgot Password?'}
               </button>
             </div>
             <div className="relative">
