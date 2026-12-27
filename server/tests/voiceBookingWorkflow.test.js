@@ -337,4 +337,27 @@ describe('Voice Appointment Booking Workflow', () => {
       env.SARVAM_API_KEY = prevKey;
     }
   });
+
+  it('does not trap token status or medicine reminder queries inside active booking state', async () => {
+    const db = createMockDb({ slots: baseSlots });
+    await handleVoiceBookingTurn({ userId: 'user-kn', patientHealthId: 'SC-2', message: 'Book appointment', langCode: 'kn-IN', dbOverride: db });
+
+    const rToken = await handleVoiceBookingTurn({
+      userId: 'user-kn',
+      patientHealthId: 'SC-2',
+      message: 'What is my current token status and wait time?',
+      langCode: 'kn-IN',
+      dbOverride: db
+    });
+    expect(rToken).toBeNull();
+
+    const rMed = await handleVoiceBookingTurn({
+      userId: 'user-kn',
+      patientHealthId: 'SC-2',
+      message: 'What are my scheduled medicine reminders?',
+      langCode: 'kn-IN',
+      dbOverride: db
+    });
+    expect(rMed).toBeNull();
+  });
 });
