@@ -3,6 +3,7 @@ import { auth } from '../config/firebase';
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
   setPersistence,
   browserSessionPersistence
@@ -271,6 +272,18 @@ export const AuthProvider = ({ children }) => {
     clearStaleSession();
   };
 
+  const sendPasswordReset = async (targetEmail) => {
+    if (!auth) {
+      throw new Error('Authentication service is unavailable.');
+    }
+    const cleanEmail = String(targetEmail || '').trim().toLowerCase();
+    const actionCodeSettings = {
+      url: `${window.location.origin}/login`,
+      handleCodeInApp: false
+    };
+    await sendPasswordResetEmail(auth, cleanEmail, actionCodeSettings);
+  };
+
   useEffect(() => {
     window.__smartcare_logout = logout;
   }, []);
@@ -295,6 +308,7 @@ export const AuthProvider = ({ children }) => {
     login,
     patientRegister,
     changeDoctorPassword,
+    sendPasswordReset,
     logout,
     clearStaleSession,
     loading
