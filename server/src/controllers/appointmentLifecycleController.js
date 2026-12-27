@@ -1052,8 +1052,13 @@ export const rejoinQueue = async (req, res, next) => {
       throw new AppError('ALREADY_REJOINED', 'This appointment has already rejoined the queue.', 409);
     }
 
-    // Must be in a missed/late/not_arrived state to rejoin
-    if (!['missed', 'late', 'not_arrived', 'no_show', 'called'].includes(normStatus) && !apt.isMissed) {
+    // Must be in a missed/late/not_arrived state or flagged lateReported to rejoin
+    if (
+      !['missed', 'late', 'not_arrived', 'no_show', 'called'].includes(normStatus) &&
+      !apt.isMissed &&
+      !apt.lateReported &&
+      !apt.isLate
+    ) {
       throw new AppError('NOT_ELIGIBLE', `Cannot rejoin queue from status '${apt.status}'.`, 400);
     }
 

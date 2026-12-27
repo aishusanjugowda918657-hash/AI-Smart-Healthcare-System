@@ -317,7 +317,7 @@ export const ReceptionDashboard = () => {
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        {pt.lateReason ? `Reason: ${pt.lateReason} • ` : ''}Scheduled: {pt.timeSlot || pt.bookedStartAt || 'Today'} • Dr. {pt.doctorName || pt.doctorId || 'Assigned'}
+                        {pt.lateReason ? `Reason: ${pt.lateReason} • ` : ''}Scheduled: {pt.timeSlot || pt.bookedStartAt || 'Today'} • {String(pt.doctorName || pt.doctorId || 'Assigned').replace(/^(?:Dr\.?\s*)+/i, 'Dr. ')}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
