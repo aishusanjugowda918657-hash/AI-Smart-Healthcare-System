@@ -1,6 +1,7 @@
 import { assertDbConnected, auth } from '../config/firebase.js';
 import { formatSuccessResponse, formatErrorResponse } from '../utils/errors.js';
 import { writeAuditLog } from '../utils/audit.js';
+import { getHospitalTodayStr } from '../utils/timezoneDate.js';
 import { z } from 'zod';
 import redflagsConfig from '../config/clinical/redflags.json' with { type: 'json' };
 import followupIntervalsConfig from '../config/clinical/followupIntervals.json' with { type: 'json' };
@@ -73,14 +74,23 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
   try {
     const db = assertDbConnected();
     const { timeframe = 'all' } = req.query; // 'today' | 'week' | 'all'
-    const todayStr = new Date().toISOString().split('T')[0];
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const todayStr = getHospitalTodayStr();
+    const sevenDaysAgoDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const sevenDaysAgo = getHospitalTodayStr(sevenDaysAgoDate);
 
     const patientsSnapshot = await db.collection('patients').limit(1000).get();
     const totalPatients = patientsSnapshot.size;
 
     const doctorsSnapshot = await db.collection('doctors').limit(200).get();
     const totalDoctors = doctorsSnapshot.size;
+
+    const deptsSnapshot = await db.collection('departments').limit(100).get();
+    const departmentNameMap = {};
+    deptsSnapshot.docs.forEach((d) => {
+      const data = d.data();
+      departmentNameMap[d.id] = data.name || data.departmentName || d.id;
+      if (data.departmentId) departmentNameMap[data.departmentId] = data.name || data.departmentName || data.departmentId;
+    });
 
     // Fetch appointments for today & recent history
     const apptsSnapshot = await db.collection('appointments').limit(1000).get();
@@ -124,28 +134,48 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     const noShowRate = Number(((statusCounts.no_show / totalApptsCount) * 100).toFixed(1));
     const cancellationRate = Number(((statusCounts.cancelled / totalApptsCount) * 100).toFixed(1));
 
-    // 2. Department Breakdown
+    // 2. Department Breakdown (strictly matches selected timeframe; no fallback to unrelated dates)
     const departmentCounts = {};
-    const deptAppts = timeframe === 'today' ? (todayAppointments.length > 0 ? todayAppointments : targetAppts) : targetAppts;
-    deptAppts.forEach(d => {
+    targetAppts.forEach(d => {
       const deptId = d.departmentId || 'dept-gen';
       departmentCounts[deptId] = (departmentCounts[deptId] || 0) + 1;
     });
 
     const departmentBreakdown = Object.keys(departmentCounts).map(deptId => ({
       departmentId: deptId,
+      departmentName: departmentNameMap[deptId] || deptId,
       count: departmentCounts[deptId]
     }));
 
-    // 3. Queue Summary
-    const tokensSnapshot = await db.collection('tokens').limit(500).get();
+    // 3. Today's Queue Summary (derived directly from today's appointments in IST)
     const queueSummary = { waiting: 0, serving: 0, completed: 0 };
-    tokensSnapshot.docs.forEach(d => {
-      const status = d.data().status || 'waiting';
-      if (queueSummary[status] !== undefined) {
-        queueSummary[status]++;
+    todayAppointments.forEach(a => {
+      const status = String(a.status || '').toLowerCase();
+      if (status === 'completed') {
+        queueSummary.completed++;
+      } else if (['called', 'in_room', 'in_consultation', 'serving'].includes(status)) {
+        queueSummary.serving++;
+      } else if (['checked_in', 'waiting', 'rejoined', 'booked', 'confirmed', 'on_the_way', 'nearby'].includes(status)) {
+        queueSummary.waiting++;
       }
     });
+
+    // Compute real average wait time (minutes) from appointments with checkInTime & calledAt
+    let totalActualWaitMins = 0;
+    let waitSampleCount = 0;
+    allAppts.forEach(a => {
+      if (a.checkInTime && a.calledAt) {
+        const startMs = new Date(a.checkInTime).getTime();
+        const endMs = new Date(a.calledAt).getTime();
+        if (!isNaN(startMs) && !isNaN(endMs) && endMs >= startMs) {
+          totalActualWaitMins += (endMs - startMs) / 60000;
+          waitSampleCount++;
+        }
+      }
+    });
+    const avgWaitTimeMinutes = waitSampleCount > 0
+      ? Number((totalActualWaitMins / waitSampleCount).toFixed(1))
+      : 0;
 
     // 4. Avg consultation time by dept and visitType
     const consultTimesByDept = {};
@@ -329,10 +359,11 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
 
     return res.status(200).json(formatSuccessResponse({
       timeframe,
-      totalPatients: totalPatients || 142,
-      totalDoctors: totalDoctors || 8,
-      todayAppointments: todayAppointments.length || 24,
-      avgWaitTimeMinutes: 16.2,
+      todayDate: todayStr,
+      totalPatients,
+      totalDoctors,
+      todayAppointments: todayAppointments.length,
+      avgWaitTimeMinutes,
       statusCounts,
       noShowRate,
       cancellationRate,
@@ -345,11 +376,7 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
       medicationAdherenceAvg,
       entryDurationAvgSec,
       triageFlagStats,
-      departmentBreakdown: departmentBreakdown.length > 0 ? departmentBreakdown : [
-        { departmentId: 'Cardiology', count: 10 },
-        { departmentId: 'General Medicine', count: 8 },
-        { departmentId: 'Pediatrics', count: 6 }
-      ],
+      departmentBreakdown,
       queueSummary,
       auditLogs
     }));
