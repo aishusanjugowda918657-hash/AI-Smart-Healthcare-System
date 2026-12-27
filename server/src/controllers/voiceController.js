@@ -799,6 +799,36 @@ export async function voiceChat(req, res, next) {
       );
     }
 
+    // 3.7 Fast-path direct DB lookup for token status / wait time (avoids slow Gemini timeout)
+    const isDirectTokenQuery =
+      /\b(token|queue status|wait time|my wait|current token)\b/i.test(message) ||
+      /(ಟೋಕನ್|ಕ್ಯೂ ಸ್ಥಿತಿ|ಕಾಯುವ ಸಮಯ|టోకెన్|వేచి ఉండే సమయం|टोकन स्थिति|प्रतीक्षा समय|டோக்கன்)/.test(message);
+
+    if (isDirectTokenQuery) {
+      const fastTokenReply = validateAndEnforceResponseLanguage(
+        await buildIntelligentVoiceFallback(message, langCode, { userId: uid, selectedPatientHealthId }),
+        langCode
+      );
+      let fastAudio = null;
+      if (env.SARVAM_API_KEY && fastTokenReply) {
+        try {
+          const synth = await synthesizeSpeech(fastTokenReply, {
+            languageCode: langCode,
+            speaker: req.body.speaker || DEFAULT_SPEAKER
+          });
+          fastAudio = synth.audioBase64;
+        } catch (_) {}
+      }
+      return res.status(200).json(
+        formatSuccessResponse({
+          userMessage: message,
+          message: fastTokenReply,
+          audioBase64: fastAudio,
+          language: langCode
+        })
+      );
+    }
+
     // 4. Run AI Conversation via Gemini with Healthcare Tools
     const systemInstruction = buildChatSystemPrompt(langCode);
     let aiResponseText = '';
