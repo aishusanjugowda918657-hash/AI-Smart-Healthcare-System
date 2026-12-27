@@ -621,6 +621,14 @@ function looksLikeSymptomDescription(text = '') {
   );
 }
 
+function isNonBookingInfoQuery(text = '') {
+  const lower = String(text || '').toLowerCase();
+  return (
+    /\b(token status|current token|my token|wait time|queue status|my queue|my prescription|prescriptions|active prescription|medicine reminder|medicine schedule|scheduled medicine|reminders|follow-up|follow up|followup|hospital info|emergency services|what departments|doctor timings|opd timings|my appointments)\b/i.test(lower) ||
+    /(ಟೋಕನ್ ಸ್ಥಿತಿ|ಕಾಯುವ ಸಮಯ|ಪ್ರಿಸ್ಕ್ರಿಪ್ಷನ್|ಔಷಧಿ ವೇಳಾಪಟ್ಟಿ|ವೈದ್ಯರ ಸಮಯ|టోకెన్ స్థితి|వేచి ఉండే సమయం|ప్రిస్క్రిప్షన్|మందుల|टोकन स्थिति|प्रिस्क्रिप्शन|दवा|டோக்கன் நிலை|மருந்து)/.test(text)
+  );
+}
+
 /**
  * Process a single conversational booking turn and persist updated state.
  * Returns null if the message does not belong to an active or new booking workflow.
@@ -638,6 +646,11 @@ export async function handleVoiceBookingTurn({
   const db = dbOverride || assertDbConnected();
   const cleanMsg = String(message || '').trim();
   if (!cleanMsg) return null;
+
+  // Never trap info queries (token status, wait time, prescriptions, reminders, timings) inside booking workflow
+  if (isNonBookingInfoQuery(cleanMsg) && !isBookingStartIntent(cleanMsg)) {
+    return null;
+  }
 
   let state = await getBookingState(userId, db);
 
