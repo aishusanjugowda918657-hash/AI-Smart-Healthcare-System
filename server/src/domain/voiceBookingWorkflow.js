@@ -616,8 +616,8 @@ export function matchSlotFromText(text = '', availableSlots = []) {
 function looksLikeSymptomDescription(text = '') {
   const lower = String(text || '').toLowerCase();
   return (
-    /(fever|cold|cough|pain|headache|skin|rash|chest|stomach|vomit|dizz|dental|tooth|eye|ear|throat|heart|bp|sugar|infection|allergy|injury|fracture|ache|breath|weakness|sore)/i.test(lower) ||
-    /(ಜ್ವರ|ಶೀತ|ಕೆಮ್ಮು|ನೋವು|ತಲೆನೋವು|ಚರ್ಮ|ವಾಂತಿ|ಹೊಟ್ಟೆ|ಹೃದಯ|ಕಣ್ಣು|ಕಿವಿ|ಗಂಟಲು|ಜ್ವರ|జ్వరం|దగ్గు|నొప్పి|తలనొప్పి|बुखार|खांसी|दर्द|जुकाम|காய்ச்சல்|வலி|இருமல்)/.test(text)
+    /(fever|cold|cough|pain|headache|migraine|skin|rash|itch|acne|chest|stomach|vomit|nausea|dizz|dental|tooth|gum|eye|vision|blur|ear|nose|sinus|throat|heart|palpitation|bp|sugar|diabetes|thyroid|infection|allergy|injury|fracture|joint|knee|back|child|baby|pregnan|period|ache|breath|weakness|sore|swelling|burn|flu)/i.test(lower) ||
+    /(ಜ್ವರ|ಶೀತ|ಕೆಮ್ಮು|ನೋವು|ತಲೆನೋವು|ಚರ್ಮ|ತುರಿಕೆ|ವಾಂತಿ|ಹೊಟ್ಟೆ|ಹೃದಯ|ಕಣ್ಣು|ಕಿವಿ|ಗಂಟಲು|ಹಲ್ಲು|ಮೂಳೆ|ಮಕ್ಕಳ|జ్వరం|దగ్గు|నొప్పి|తలనొప్పి|बुखार|खांसी|दर्द|जुकाम|காய்ச்சல்|வலி|இருமல்)/.test(text)
   );
 }
 
@@ -775,7 +775,8 @@ export async function handleVoiceBookingTurn({
       return await advanceWithSelectedDepartment(state, directDept, userId, langCode, db);
     }
 
-    if (looksLikeSymptomDescription(cleanMsg) || (!isBookingStartIntent(cleanMsg) && cleanMsg.length >= 3)) {
+    const isNonSymptomFiller = /^(call|ok|okay|hi|hello|hey|yes|no|stop|help|thanks|thank you)$/i.test(cleanMsg);
+    if (!isNonSymptomFiller && (looksLikeSymptomDescription(cleanMsg) || (!isBookingStartIntent(cleanMsg) && cleanMsg.split(/\s+/).length >= 2))) {
       state.symptoms = cleanMsg;
       const routing = routeComplaintToDepartment(cleanMsg, {}, getLangKey(langCode));
       if (routing?.isEmergency) {
@@ -944,13 +945,17 @@ export async function handleVoiceBookingTurn({
     state.stage = 'SELECT_SLOT';
     await saveBookingState(userId, state, db);
 
-    const slotList = displayedSlots.map((s) => s.displayTime).join(', ');
+    const maxShow = 6;
+    const shownSlots = displayedSlots.slice(0, maxShow).map((s) => s.displayTime);
+    const remainingCount = displayedSlots.length - shownSlots.length;
+    const slotList = remainingCount > 0 ? `${shownSlots.join(', ')} (and ${remainingCount} more)` : shownSlots.join(', ');
+    const slotListKn = remainingCount > 0 ? `${shownSlots.join(', ')} (ಮತ್ತು ಇನ್ನೂ ${remainingCount})` : shownSlots.join(', ');
     return {
       handled: true,
       bookingState: state,
       message: t(langCode, {
         en: `Available slots with ${state.selectedDoctor.doctorName} on ${parsedDate}: ${slotList}. Which time slot would you like?`,
-        kn: `${parsedDate} ರಂದು ${state.selectedDoctor.doctorName} ಅವರ ಲಭ್ಯವಿರುವ ಸಮಯಗಳು: ${slotList}. ನಿಮಗೆ ಯಾವ ಸಮಯ ಬೇಕು?`
+        kn: `${parsedDate} ರಂದು ${state.selectedDoctor.doctorName} ಅವರ ಲಭ್ಯವಿರುವ ಸಮಯಗಳು: ${slotListKn}. ನಿಮಗೆ ಯಾವ ಸಮಯ ಬೇಕು?`
       })
     };
   }

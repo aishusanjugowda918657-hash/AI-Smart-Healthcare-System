@@ -275,6 +275,7 @@ export async function voiceChat(req, res, next) {
 
     // 2. Emergency Keywords Safety Check
     if (checkEmergencyKeywords(message)) {
+      await clearBookingState(uid).catch(() => {});
       const emergencyData = getEmergencyResponse(langCode.split('-')[0]);
       let emergencyAudio = null;
       if (env.SARVAM_API_KEY) {
