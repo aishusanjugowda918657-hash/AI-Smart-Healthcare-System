@@ -185,6 +185,7 @@ export async function voiceChat(req, res, next) {
     const cleanMimeType = (mimeType || 'audio/wav').split(';')[0].trim().toLowerCase();
     let sttLanguage = null;
     let sttConfidence = null;
+    let sttProviderError = null;
 
     // 1. Transcribe audio if speech payload provided without text message
     if (!message.trim() && audioBase64) {
@@ -199,6 +200,7 @@ export async function voiceChat(req, res, next) {
         sttConfidence = sttResult.languageProbability ?? null;
       } catch (err) {
         console.warn('[VoiceChat] Transcription error:', err.message);
+        sttProviderError = err;
         message = '';
       }
     }
@@ -215,6 +217,30 @@ export async function voiceChat(req, res, next) {
     console.log(`[VoiceChat] Conversation Language locked to: ${langCode} (reason: ${langReason})`);
 
     if (!message || !message.trim()) {
+      if (sttProviderError && ['SARVAM_NO_CREDITS', 'SARVAM_RATE_LIMIT', 'SARVAM_AUTH_ERROR', 'SARVAM_NOT_CONFIGURED'].includes(sttProviderError.code)) {
+        const lk = langCode.split('-')[0];
+        const providerMsgs = {
+          SARVAM_NO_CREDITS: {
+            en: 'Cloud speech-to-text is temporarily unavailable because Sarvam AI credits are exhausted (HTTP 402). Please type your message below or enable browser microphone speech recognition.',
+            kn: 'Sarvam AI ಕ್ರೆಡಿಟ್ ಮುಗಿದಿರುವುದರಿಂದ ಕ್ಲೌಡ್ ಧ್ವನಿ ಸೇವೆ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ (HTTP 402). ದಯವಿಟ್ಟು ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಬ್ರೌಸರ್ ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆಯನ್ನು ಬಳಸಿ.',
+            te: 'Sarvam AI క్రెడిట్స్ అయిపోయినందున క్లౌడ్ వాయిస్ సేవ తాత్కాలికంగా అందుబాటులో లేదు (HTTP 402). దయచేసి క్రింద టైప్ చేయండి.',
+            hi: 'Sarvam AI क्रेडिट समाप्त होने के कारण क्लाउड स्पीच सेवा अस्थायी रूप से उपलब्ध नहीं है (HTTP 402)। कृपया नीचे टाइप करें।',
+            ta: 'Sarvam AI கிரெடிட் முடிந்துவிட்டதால் கிளவுட் குரல் சேவை தற்காலிகமாக கிடைக்கவில்லை (HTTP 402). தயவுசெய்து கீழே தட்டச்சு செய்யவும்.'
+          },
+          SARVAM_RATE_LIMIT: {
+            en: 'Cloud speech-to-text is busy (HTTP 429). Please wait a moment or type your message below.',
+            kn: 'ಧ್ವನಿ ಸೇವೆ ಸದ್ಯಕ್ಕೆ ಕಾರ್ಯನಿರತವಾಗಿದೆ (HTTP 429). ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಸಮಯ ಕಾಯಿರಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.'
+          }
+        };
+        const msgSet = providerMsgs[sttProviderError.code] || providerMsgs.SARVAM_NO_CREDITS;
+        const userErrorMsg = msgSet[lk] || msgSet.en || sttProviderError.message;
+        return res.status(sttProviderError.statusCode || 502).json(
+          formatErrorResponse(sttProviderError.code, userErrorMsg, {
+            providerStatus: sttProviderError.providerStatus || sttProviderError.statusCode
+          })
+        );
+      }
+
       if (audioBase64) {
         const noSpeechMessages = {
           en: "I could not hear any speech clearly. Please tap the microphone and speak again, or type your question.",

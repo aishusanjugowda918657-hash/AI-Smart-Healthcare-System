@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import dayjs from 'dayjs';
 import {
   handleVoiceBookingTurn,
   getBookingState,
   saveBookingState,
   clearBookingState,
-  createInitialBookingState
+  createInitialBookingState,
+  matchDoctorFromText,
+  transliterateKannadaToLatin
 } from '../src/domain/voiceBookingWorkflow.js';
 import { getHospitalTodayStr } from '../src/utils/timezoneDate.js';
 
@@ -275,5 +277,64 @@ describe('Voice Appointment Booking Workflow', () => {
     expect(rConfirm.actionExecuted).toBeUndefined();
     expect(rConfirm.bookingState.stage).toBe('SELECT_SLOT');
     expect(rConfirm.message).toContain('Selected slot was just booked');
+  });
+
+  it('supports numeric choices ("1", "1 1", "2 2"), Kannada ordinals, and Kannada phonetic/alias doctor matching', async () => {
+    const firestoreDocs = [
+      { doctorId: 'DOC-001', doctorName: 'Dr. Demo General One', aliases: [] },
+      { doctorId: 'DOC-002', doctorName: 'Dr. Demo General Two', aliases: [] },
+      { doctorId: 'DOC-003', doctorName: 'Dr. Pavan Kumar', aliases: ['ಡಾ. ಪವನ್'] }
+    ];
+
+    expect(matchDoctorFromText('1', firestoreDocs).matched?.doctorId).toBe('DOC-001');
+    expect(matchDoctorFromText('1 1', firestoreDocs).matched?.doctorId).toBe('DOC-001');
+    expect(matchDoctorFromText('2 2', firestoreDocs).matched?.doctorId).toBe('DOC-002');
+    expect(matchDoctorFromText('ಒಂದು', firestoreDocs).matched?.doctorId).toBe('DOC-001');
+    expect(matchDoctorFromText('ಎರಡನೇ ವೈದ್ಯರು', firestoreDocs).matched?.doctorId).toBe('DOC-002');
+    expect(matchDoctorFromText('ಡಾ. ಪವನ್', firestoreDocs).matched?.doctorId).toBe('DOC-003');
+    expect(matchDoctorFromText('ಪವನ್ ಕುಮಾರ್', firestoreDocs).matched?.doctorId).toBe('DOC-003');
+    expect(matchDoctorFromText('ಡೆಮೊ ಜನರಲ್ ಒನ್', firestoreDocs).matched?.doctorId).toBe('DOC-001');
+    expect(transliterateKannadaToLatin('ಪವನ್')).toContain('pavan');
+  });
+
+  it('never picks an incorrect doctor on ambiguous partial match and asks patient to clarify', async () => {
+    const db = createMockDb({ slots: baseSlots });
+    await handleVoiceBookingTurn({ userId: 'user-edge', patientHealthId: 'SC-3', message: 'Book appointment', langCode: 'en-IN', dbOverride: db });
+    await handleVoiceBookingTurn({ userId: 'user-edge', patientHealthId: 'SC-3', message: 'General', langCode: 'en-IN', dbOverride: db });
+
+    const rAmbig = await handleVoiceBookingTurn({
+      userId: 'user-edge',
+      patientHealthId: 'SC-3',
+      message: 'Demo General',
+      langCode: 'en-IN',
+      dbOverride: db
+    });
+    expect(rAmbig.bookingState.stage).toBe('SELECT_DOCTOR');
+    expect(rAmbig.bookingState.selectedDoctor).toBeNull();
+    expect(rAmbig.message).toContain('Multiple doctors match');
+    expect(rAmbig.message).toContain('Dr. Demo General One');
+    expect(rAmbig.message).toContain('Dr. Demo General Two');
+  });
+
+  it('surfaces SARVAM_NO_CREDITS (HTTP 402) from voiceService instead of generic error', async () => {
+    const originalFetch = global.fetch;
+    const { default: env } = await import('../src/config/env.js');
+    const prevKey = env.SARVAM_API_KEY;
+    env.SARVAM_API_KEY = 'test-sarvam-key';
+
+    global.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 402,
+      text: async () => JSON.stringify({ error: { message: 'No credits available' } })
+    }));
+
+    try {
+      const { transcribeAudio } = await import('../src/services/voiceService.js');
+      await expect(transcribeAudio(Buffer.from('0123456789abcdef0123'), { mimeType: 'audio/webm', languageCode: 'kn-IN' }))
+        .rejects.toMatchObject({ code: 'SARVAM_NO_CREDITS', statusCode: 402 });
+    } finally {
+      global.fetch = originalFetch;
+      env.SARVAM_API_KEY = prevKey;
+    }
   });
 });

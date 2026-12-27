@@ -248,6 +248,7 @@ export async function fetchActiveDoctorsForDepartment(db, departmentId, departme
           doctorName: formatDoctorDisplayName(data.displayName || data.name || 'Doctor'),
           departmentId: data.departmentId || departmentId,
           departmentName: data.departmentName || departmentName || 'General Medicine',
+          aliases: Array.isArray(data.aliases) ? data.aliases : [],
           room: data.room || '',
           timings: data.timings || ''
         };
@@ -258,35 +259,231 @@ export async function fetchActiveDoctorsForDepartment(db, departmentId, departme
   }
 }
 
+/**
+ * Transliterates Kannada Unicode script (\u0C80-\u0CFF) to approximate Latin phonetics
+ * so Kannada spoken doctor names can match Latin Firestore doctor records.
+ */
+export function transliterateKannadaToLatin(input = '') {
+  const vowels = {
+    'ಅ': 'a', 'ಆ': 'aa', 'ಇ': 'i', 'ಈ': 'ee', 'ಉ': 'u', 'ಊ': 'oo', 'ಋ': 'ru',
+    'ಎ': 'e', 'ಏ': 'e', 'ಐ': 'ai', 'ಒ': 'o', 'ಓ': 'o', 'ಔ': 'au'
+  };
+  const matras = {
+    'ಾ': 'a', 'ಿ': 'i', 'ೀ': 'ee', 'ು': 'u', 'ೂ': 'oo', 'ೃ': 'ru',
+    'ೆ': 'e', 'ೇ': 'e', 'ೈ': 'ai', 'ೊ': 'o', 'ೋ': 'o', 'ೌ': 'au'
+  };
+  const consonants = {
+    'ಕ': 'k', 'ಖ': 'kh', 'ಗ': 'g', 'ಘ': 'gh', 'ಙ': 'ng',
+    'ಚ': 'ch', 'ಛ': 'chh', 'ಜ': 'j', 'ಝ': 'jh', 'ಞ': 'ny',
+    'ಟ': 't', 'ಠ': 'th', 'ಡ': 'd', 'ಢ': 'dh', 'ಣ': 'n',
+    'ತ': 't', 'ಥ': 'th', 'ದ': 'd', 'ಧ': 'dh', 'ನ': 'n',
+    'ಪ': 'p', 'ಫ': 'f', 'ಬ': 'b', 'ಭ': 'bh', 'ಮ': 'm',
+    'ಯ': 'y', 'ರ': 'r', 'ಲ': 'l', 'ವ': 'v', 'ಶ': 'sh',
+    'ಷ': 'sh', 'ಸ': 's', 'ಹ': 'h', 'ಳ': 'l', 'ೞ': 'zh'
+  };
+  const virama = '್';
+  const anusvara = 'ಂ';
+  const visarga = 'ಃ';
+
+  let out = '';
+  const chars = Array.from(String(input || ''));
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+    if (vowels[ch]) {
+      out += vowels[ch];
+    } else if (consonants[ch]) {
+      out += consonants[ch];
+      if (next === virama) {
+        i++; // suppress inherent 'a'
+      } else if (matras[next]) {
+        out += matras[next];
+        i++;
+      } else {
+        out += 'a';
+      }
+    } else if (matras[ch]) {
+      out += matras[ch];
+    } else if (ch === anusvara) {
+      out += 'n';
+    } else if (ch === visarga) {
+      out += 'h';
+    } else if (ch !== virama) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function normalizePhoneticLatin(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/g([eiy])/g, 'j$1')
+    .replace(/ph/g, 'f')
+    .replace(/w/g, 'v')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/aa/g, 'a')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function consonantSkeleton(str = '') {
+  return normalizePhoneticLatin(str).replace(/[aeiou\s]/g, '');
+}
+
+function stripDoctorTitleTokens(str = '') {
+  return str
+    .replace(/\b(dr|doctor|daktr|daktar)\b/gi, ' ')
+    .replace(/(ಡಾಕ್ಟರ್|ಡಾ\.?|ವೈದ್ಯರು|వైద్యుడు|डॉक्टर)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function matchDoctorFromText(text = '', doctors = []) {
-  if (!doctors.length) return null;
-  const lower = String(text || '').toLowerCase().trim();
+  if (!doctors.length) return { matched: null, ambiguous: false, candidates: [] };
+  const raw = String(text || '').trim();
+  const lower = raw.toLowerCase();
+
+  // 1. Numeric / Ordinal selection ("1", "1 1", "first doctor", "ಒಂದು", "ಮೊದಲ ವೈದ್ಯರು")
+  const normalizedDigits = lower
+    .replace(/[\u0CE7]/g, '1')
+    .replace(/[\u0CE8]/g, '2')
+    .replace(/[\u0CE9]/g, '3')
+    .replace(/[\u0CEA]/g, '4');
+
+  const repeatedDigitMatch = normalizedDigits.match(/^(\d)(?:[\s,]+\1)*$/);
+  if (repeatedDigitMatch) {
+    const idx = parseInt(repeatedDigitMatch[1], 10) - 1;
+    if (idx >= 0 && idx < doctors.length) {
+      return { matched: doctors[idx], ambiguous: false, candidates: [doctors[idx]] };
+    }
+    return { matched: null, ambiguous: false, candidates: [] };
+  }
 
   const ordinalMap = [
-    { idx: 0, patterns: [/\b(first|1st|one)\b/i, /^1$/, /(ಮೊದಲ|೧)/] },
-    { idx: 1, patterns: [/\b(second|2nd|two)\b/i, /^2$/, /(ಎರಡನೇ|೨)/] },
-    { idx: 2, patterns: [/\b(third|3rd|three)\b/i, /^3$/, /(ಮೂರನೇ|೩)/] },
-    { idx: 3, patterns: [/\b(fourth|4th|four)\b/i, /^4$/, /(ನಾಲ್ಕನೇ|೪)/] }
+    {
+      idx: 0,
+      patterns: [
+        /^(first|1st|one|doctor\s*1|1st\s+doctor|first\s+doctor)$/i,
+        /^(ಮೊದಲ|ಮೊದಲನೇ|ಒಂದು|ಒಂದನೇ)(\s*ವೈದ್ಯರು)?$/
+      ]
+    },
+    {
+      idx: 1,
+      patterns: [
+        /^(second|2nd|two|doctor\s*2|2nd\s+doctor|second\s+doctor)$/i,
+        /^(ಎರಡನೇ|ಎರಡು)(\s*ವೈದ್ಯರು)?$/
+      ]
+    },
+    {
+      idx: 2,
+      patterns: [
+        /^(third|3rd|three|doctor\s*3|3rd\s+doctor|third\s+doctor)$/i,
+        /^(ಮೂರನೇ|ಮೂರು)(\s*ವೈದ್ಯರು)?$/
+      ]
+    },
+    {
+      idx: 3,
+      patterns: [
+        /^(fourth|4th|four|doctor\s*4|4th\s+doctor|fourth\s+doctor)$/i,
+        /^(ನಾಲ್ಕನೇ|ನಾಲ್ಕು)(\s*ವೈದ್ಯರು)?$/
+      ]
+    }
   ];
 
   for (const entry of ordinalMap) {
-    if (entry.idx < doctors.length && entry.patterns.some((p) => p.test(lower))) {
-      return doctors[entry.idx];
+    if (entry.patterns.some((p) => p.test(normalizedDigits))) {
+      if (entry.idx < doctors.length) {
+        return { matched: doctors[entry.idx], ambiguous: false, candidates: [doctors[entry.idx]] };
+      }
+      return { matched: null, ambiguous: false, candidates: [] };
     }
   }
 
-  const cleanedInput = lower.replace(/\bdr\.?\s*/g, '').trim();
+  // 2. Name, Kannada alias & phonetic matching against actual Firestore doctor records
+  const strippedRaw = stripDoctorTitleTokens(raw);
+  if (!strippedRaw) {
+    return { matched: null, ambiguous: doctors.length > 1, candidates: doctors };
+  }
+
+  const transliterated = /[\u0C80-\u0CFF]/.test(strippedRaw)
+    ? transliterateKannadaToLatin(strippedRaw)
+    : strippedRaw;
+
+  const queryLatin = normalizePhoneticLatin(
+    transliterated
+      .replace(/\b(on|van|wan)\b/g, 'one')
+      .replace(/\btu\b/g, 'two')
+      .replace(/\btri\b/g, 'three')
+  );
+  const queryTokens = queryLatin.split(' ').filter((w) => w.length >= 2);
+  const querySkel = consonantSkeleton(queryLatin);
+
+  const scored = [];
   for (const doc of doctors) {
-    const cleanName = doc.doctorName.toLowerCase().replace(/\bdr\.?\s*/g, '').trim();
-    if (cleanedInput && (cleanName.includes(cleanedInput) || cleanedInput.includes(cleanName))) {
-      return doc;
+    const candidateNames = [doc.doctorName, ...(doc.aliases || [])].filter(Boolean);
+    let bestScore = 0;
+
+    for (const cName of candidateNames) {
+      const cClean = stripDoctorTitleTokens(
+        /[\u0C80-\u0CFF]/.test(cName) ? transliterateKannadaToLatin(cName) : cName
+      );
+      const cLatin = normalizePhoneticLatin(cClean);
+      if (!cLatin) continue;
+
+      if (cLatin === queryLatin) {
+        bestScore = Math.max(bestScore, 100);
+        continue;
+      }
+
+      const cTokens = cLatin.split(' ').filter((w) => w.length >= 2);
+      const matchedTokens = queryTokens.filter((qt) =>
+        cTokens.some(
+          (ct) =>
+            ct === qt ||
+            (qt.length >= 3 && (ct.startsWith(qt) || qt.startsWith(ct))) ||
+            (qt.length >= 3 && consonantSkeleton(ct) === consonantSkeleton(qt))
+        )
+      );
+
+      if (matchedTokens.length > 0) {
+        // Score higher when all query tokens match and cover more of the doctor name
+        const coverage = matchedTokens.length / Math.max(1, cTokens.length);
+        const queryCoverage = matchedTokens.length / Math.max(1, queryTokens.length);
+        if (queryCoverage >= 0.5) {
+          bestScore = Math.max(bestScore, Math.round(50 + coverage * 40));
+        }
+      }
+
+      // Whole-string consonant skeleton fallback for single-word Kannada names (e.g., "ಪವನ್" -> "pavan")
+      const cSkel = consonantSkeleton(cLatin);
+      if (querySkel.length >= 3 && (cSkel === querySkel || cTokens.some((ct) => consonantSkeleton(ct) === querySkel))) {
+        bestScore = Math.max(bestScore, 75);
+      }
     }
-    const tokens = cleanName.split(/\s+/).filter((w) => w.length >= 3);
-    if (tokens.some((tok) => new RegExp(`\\b${tok}\\b`, 'i').test(cleanedInput))) {
-      return doc;
+
+    if (bestScore > 0) {
+      scored.push({ doc, score: bestScore });
     }
   }
-  return null;
+
+  if (scored.length === 0) {
+    return { matched: null, ambiguous: false, candidates: [] };
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const topScore = scored[0].score;
+  const topCandidates = scored.filter((s) => s.score === topScore).map((s) => s.doc);
+
+  if (topCandidates.length === 1) {
+    return { matched: topCandidates[0], ambiguous: false, candidates: topCandidates };
+  }
+
+  // Never guess when multiple doctors match ambiguously
+  return { matched: null, ambiguous: true, candidates: topCandidates };
 }
 
 export function parseDateFromText(text = '', baseDateStr = getHospitalTodayStr()) {
@@ -654,7 +851,20 @@ export async function handleVoiceBookingTurn({
 
   // STAGE 3: SELECT_DOCTOR
   if (state.stage === 'SELECT_DOCTOR') {
-    const chosenDoc = matchDoctorFromText(cleanMsg, state.availableDoctors || []);
+    const docMatch = matchDoctorFromText(cleanMsg, state.availableDoctors || []);
+    if (docMatch.ambiguous && docMatch.candidates.length > 1) {
+      const candStr = docMatch.candidates.map((d, i) => `${i + 1}. ${d.doctorName}`).join(', ');
+      return {
+        handled: true,
+        bookingState: state,
+        message: t(langCode, {
+          en: `Multiple doctors match that name: ${candStr}. Please clarify which doctor you prefer (for example, say "1" or the full name).`,
+          kn: `ಈ ಹೆಸರಿಗೆ ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ವೈದ್ಯರು ಹೊಂದಾಣಿಕೆಯಾಗುತ್ತಾರೆ: ${candStr}. ದಯವಿಟ್ಟು ನೀವು ಯಾವ ವೈದ್ಯರನ್ನು ಬಯಸುತ್ತೀರಿ ಎಂದು ಸ್ಪಷ್ಟಪಡಿಸಿ (ಉದಾ: "1" ಅಥವಾ ಪೂರ್ಣ ಹೆಸರು ಹೇಳಿ).`
+        })
+      };
+    }
+
+    const chosenDoc = docMatch.matched;
     if (!chosenDoc) {
       const listStr = (state.availableDoctors || []).map((d, i) => `${i + 1}. ${d.doctorName}`).join(', ');
       return {

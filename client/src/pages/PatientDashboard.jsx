@@ -355,15 +355,15 @@ export const PatientDashboard = () => {
               <Mic className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="font-bold text-slate-800 text-sm">SmartCare Voice Assistant</h3>
-              <p className="text-xs text-slate-500">Book appointments & hospital services via voice</p>
+              <h3 className="font-bold text-slate-800 text-sm">SmartCare AI Assistant</h3>
+              <p className="text-xs text-slate-500">Book appointments & hospital services via voice or text</p>
             </div>
           </div>
           <Link
             to="/voice-assistant"
             className="inline-block w-full text-center py-2.5 bg-teal-50 hover:bg-teal-100 text-teal-700 text-xs font-bold rounded-xl transition-colors"
           >
-            Launch Voice Assistant &rarr;
+            Launch AI Assistant &rarr;
           </Link>
         </div>
 

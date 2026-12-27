@@ -95,10 +95,10 @@ export const VoiceAssistantPage = () => {
             <div className="flex items-center space-x-2">
               <h1 className="font-bold text-base tracking-tight">{assistantName}</h1>
               <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-teal-500/30 text-teal-200 border border-teal-400/30">
-                Voice Assistant
+                AI Assistant
               </span>
             </div>
-            <p className="text-xs text-teal-100/80">Multilingual Healthcare Voice Companion</p>
+            <p className="text-xs text-teal-100/80">Multilingual Healthcare AI Companion</p>
           </div>
         </div>
 

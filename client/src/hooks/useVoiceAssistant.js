@@ -51,7 +51,7 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
     {
       id: 'welcome',
       sender: 'assistant',
-      text: 'Hello! I am your SmartCare Voice Assistant. You can ask me about your appointments, token status, wait times, prescriptions, or hospital services. How may I help you today?',
+      text: 'Hello! I am your SmartCare AI Assistant. You can ask me about your appointments, token status, wait times, prescriptions, or hospital services. How may I help you today?',
       timestamp: new Date()
     }
   ]);
@@ -318,7 +318,24 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
    */
   const sendVoiceTurn = useCallback(
     async (queryText, audioBlob = null) => {
-      if (!queryText && !audioBlob) return;
+      const cleanQuery = (queryText || '').trim();
+      if (!cleanQuery && !audioBlob) return;
+
+      // Guard against empty or oversized audio payloads before hitting backend
+      if (!cleanQuery && audioBlob) {
+        if (audioBlob.size === 0) {
+          const emptyMsg = 'No audio was captured. Please tap the microphone and speak again.';
+          setErrorMessage(emptyMsg);
+          setSessionState('idle');
+          return;
+        }
+        if (audioBlob.size > 1.5 * 1024 * 1024) {
+          const sizeMsg = 'Audio recording was too large. Please tap the microphone and speak briefly.';
+          setErrorMessage(sizeMsg);
+          setSessionState('idle');
+          return;
+        }
+      }
 
       setSessionState('processing');
       setTranscript('');
@@ -327,14 +344,14 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
       const userMsg = {
         id: `user-${Date.now()}`,
         sender: 'user',
-        text: queryText || 'Spoken audio message',
+        text: cleanQuery || 'Spoken audio message',
         timestamp: new Date()
       };
       setMessages((prev) => [...prev, userMsg]);
 
       try {
         const recentHistory = (messagesRef.current || [])
-          .filter(m => m.text && !m.text.startsWith('Hello! I am your SmartCare Voice Assistant'))
+          .filter(m => m.text && !m.text.startsWith('Hello! I am your SmartCare AI Assistant'))
           .slice(-6)
           .map(m => ({
             role: m.sender === 'user' ? 'user' : 'assistant',
@@ -343,31 +360,30 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
 
         const isManual = typeof window !== 'undefined' && sessionStorage.getItem('smartcare_voice_lang_manual') === 'true';
         let payload = {
-          message: queryText,
+          message: cleanQuery,
           language: lang,
           isManualSelection: isManual,
           history: recentHistory,
           confirmToken: pendingActionRef.current?.confirmToken || pendingAction?.confirmToken || null
         };
 
-        // Only attach raw audioBase64 if there is no transcript text provided (e.g. STT needed on backend)
-        if (audioBlob && !queryText.trim()) {
-          // Guard against payload too large (> 1.5MB)
-          if (audioBlob.size > 1.5 * 1024 * 1024) {
-            console.warn('[useVoiceAssistant] Audio blob size exceeds 1.5MB limit, omitting raw audio to prevent 413 error');
-          } else {
-            const reader = new FileReader();
-            const base64Promise = new Promise((resolve) => {
-              reader.onloadend = () => {
-                const res = reader.result;
-                const base64 = typeof res === 'string' ? res.split(',')[1] : '';
-                resolve(base64);
-              };
-            });
-            reader.readAsDataURL(audioBlob);
-            payload.audioBase64 = await base64Promise;
-            payload.mimeType = (audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+        // Attach raw audioBase64 when browser transcript is empty so backend Sarvam STT can transcribe
+        if (audioBlob && !cleanQuery) {
+          const reader = new FileReader();
+          const base64Promise = new Promise((resolve) => {
+            reader.onloadend = () => {
+              const res = reader.result;
+              const base64 = typeof res === 'string' ? res.split(',')[1] : '';
+              resolve(base64 || '');
+            };
+          });
+          reader.readAsDataURL(audioBlob);
+          const encodedAudio = await base64Promise;
+          if (!encodedAudio) {
+            throw new Error('Could not encode recorded audio. Please try speaking again or type your message.');
           }
+          payload.audioBase64 = encodedAudio;
+          payload.mimeType = (audioBlob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
         }
 
         let response;
@@ -441,13 +457,18 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
         playAudioResponse(data.audioBase64, replyText);
       } catch (err) {
         console.error('[useVoiceAssistant] Voice turn failed:', err);
+        const backendMsg = err.response?.data?.message || err.response?.data?.error?.message;
         const errorText =
-          err.response?.data?.message ||
-          (err.response?.status === 413
-            ? 'Audio was too large. Please tap the mic and speak briefly.'
-            : err.message && !err.response
-              ? err.message
-              : 'I am currently unable to process your voice request. Please try again.');
+          backendMsg ||
+          (err.response?.status === 402
+            ? 'Voice speech service credits are exhausted (HTTP 402). Please type your message below.'
+            : err.response?.status === 429
+              ? 'Voice service is busy (HTTP 429). Please wait a moment or type your message.'
+              : err.response?.status === 413
+                ? 'Audio was too large. Please tap the mic and speak briefly.'
+                : err.message && !err.response
+                  ? err.message
+                  : 'I am currently unable to process your voice request. Please try again.');
         setMessages((prev) => [
           ...prev,
           {
@@ -838,7 +859,7 @@ export function useVoiceAssistant(initialLang = 'en-IN') {
       {
         id: 'welcome',
         sender: 'assistant',
-        text: `Hello! I am ${assistantName}, your SmartCare voice assistant. How may I help you today?`,
+        text: `Hello! I am ${assistantName}, your SmartCare AI assistant. How may I help you today?`,
         timestamp: new Date()
       }
     ]);
