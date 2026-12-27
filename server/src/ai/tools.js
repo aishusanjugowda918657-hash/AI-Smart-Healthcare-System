@@ -525,28 +525,36 @@ export async function executePatientChatTool(toolName, args, context) {
     }
 
     case 'get_token_status': {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getHospitalTodayStr();
       const snap = await db.collection('appointments')
         .where('patientHealthId', '==', selectedPatientHealthId)
         .where('date', '==', today)
         .get();
 
       if (snap.empty) {
-        return { status: 'no_appointment_today', message: 'No appointment scheduled for today.' };
+        return { hasActiveToken: false, status: 'no_appointment_today', message: 'No appointment scheduled for today.' };
       }
 
-      const appts = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      const active = appts.find(a => ['checked_in', 'called', 'in_consultation'].includes(a.status)) || appts[0];
+      const appts = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() }))
+        .filter(a => !['cancelled', 'no_show'].includes(String(a.status || '').toLowerCase()));
+      if (appts.length === 0) {
+        return { hasActiveToken: false, status: 'no_appointment_today', message: 'No active appointment scheduled for today.' };
+      }
+
+      const active = appts.find(a => ['checked_in', 'waiting', 'rejoined', 'called', 'in_room', 'in_consultation'].includes(String(a.status || '').toLowerCase())) || appts[0];
       const live = active.live || {};
 
       const waitMinLow = live.waitMinLow ?? active.estimatedWaitMinutes ?? 15;
       const waitMinHigh = live.waitMinHigh ?? (waitMinLow + 10);
       const waitDisplay = waitMinLow === 0 ? 'No wait – it is your turn!' : `${waitMinLow} to ${waitMinHigh} minutes`;
+      const tokenVal = active.tokenLabel || active.tokenNumber || active.queueNumber || 'T-001';
 
       return {
+        hasActiveToken: true,
         appointmentId: active.id,
-        tokenNumber: active.tokenNumber || active.queueNumber || active.tokenLabel || 'T-001',
-        tokenLabel: active.tokenLabel || active.tokenNumber,
+        tokenNumber: tokenVal,
+        tokenLabel: tokenVal,
         status: active.status,
         doctorName: active.doctorName || 'Doctor',
         estimatedWaitMinutes: waitMinLow,
