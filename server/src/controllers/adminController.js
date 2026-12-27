@@ -78,23 +78,40 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     const sevenDaysAgoDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const sevenDaysAgo = getHospitalTodayStr(sevenDaysAgoDate);
 
-    const patientsSnapshot = await db.collection('patients').limit(1000).get();
-    const totalPatients = patientsSnapshot.size;
+    const safeGetDocs = async (collectionName, maxDocs = 500) => {
+      try {
+        const snap = await db.collection(collectionName).limit(maxDocs).get();
+        return snap.docs;
+      } catch (subErr) {
+        console.warn(`[analytics] Failed reading ${collectionName}:`, subErr.message);
+        return [];
+      }
+    };
 
-    const doctorsSnapshot = await db.collection('doctors').limit(200).get();
-    const totalDoctors = doctorsSnapshot.size;
+    const [
+      patientDocs,
+      doctorDocs,
+      deptDocs,
+      apptDocs
+    ] = await Promise.all([
+      safeGetDocs('patients', 500),
+      safeGetDocs('doctors', 200),
+      safeGetDocs('departments', 100),
+      safeGetDocs('appointments', 500)
+    ]);
 
-    const deptsSnapshot = await db.collection('departments').limit(100).get();
+    const totalPatients = patientDocs.length;
+    const totalDoctors = doctorDocs.length;
+
     const departmentNameMap = {};
-    deptsSnapshot.docs.forEach((d) => {
+    deptDocs.forEach((d) => {
       const data = d.data();
       departmentNameMap[d.id] = data.name || data.departmentName || d.id;
       if (data.departmentId) departmentNameMap[data.departmentId] = data.name || data.departmentName || data.departmentId;
     });
 
     // Fetch appointments for today & recent history
-    const apptsSnapshot = await db.collection('appointments').limit(1000).get();
-    const allAppts = apptsSnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    const allAppts = apptDocs.map(d => ({ id: d.id, ...d.data() }));
 
     const todayAppointments = allAppts.filter(a => a.date === todayStr);
     const weekAppointments = allAppts.filter(a => a.date && a.date >= sevenDaysAgo && a.date <= todayStr);
@@ -118,14 +135,18 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     };
 
     targetAppts.forEach(a => {
-      let status = a.status || 'booked';
-      if (status === 'on_the_way' || status === 'late_warning') {
+      let status = String(a.status || 'booked').toLowerCase();
+      if (['on_the_way', 'nearby', 'late_warning', 'not_arrived', 'late'].includes(status)) {
         status = 'booked';
+      } else if (['waiting', 'rejoined'].includes(status)) {
+        status = 'checked_in';
+      } else if (['called', 'in_room', 'in_consultation'].includes(status)) {
+        status = 'serving';
       }
       if (statusCounts[status] !== undefined) {
         statusCounts[status]++;
       }
-      if (a.urgencyLevel === 'emergency') {
+      if (a.urgencyLevel === 'emergency' || a.isEmergency) {
         statusCounts.emergency++;
       }
     });
@@ -263,13 +284,13 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     });
 
     // 7. Slot Utilization & Waitlist fill rate
-    const slotsSnapshot = await db.collection('slots').limit(1000).get();
-    const totalSlots = slotsSnapshot.size;
+    const slotDocs = await safeGetDocs('slots', 500);
+    const totalSlots = slotDocs.length;
     let filledSlots = 0;
     let reopenedSlots = 0;
     let refilledByWaitlist = 0;
 
-    slotsSnapshot.docs.forEach(d => {
+    slotDocs.forEach(d => {
       const data = d.data();
       if (data.isBooked || data.status === 'booked') filledSlots++;
       if (data.reopened) reopenedSlots++;
@@ -277,29 +298,29 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
     });
 
     const slotUtilization = {
-      totalGenerated: totalSlots || 50,
-      filled: filledSlots || 35,
-      reopened: reopenedSlots || 5,
-      refilledByWaitlist: refilledByWaitlist || 3,
-      fillRatePercent: totalSlots > 0 ? Number(((filledSlots / totalSlots) * 100).toFixed(1)) : 70
+      totalGenerated: totalSlots,
+      filled: filledSlots,
+      reopened: reopenedSlots,
+      refilledByWaitlist: refilledByWaitlist,
+      fillRatePercent: totalSlots > 0 ? Number(((filledSlots / totalSlots) * 100).toFixed(1)) : 0
     };
 
     const waitlistFillRate = reopenedSlots > 0
       ? Number(((refilledByWaitlist / reopenedSlots) * 100).toFixed(1))
-      : 60.0;
+      : 0;
 
     // 8. Medication Adherence Avg System-wide
-    const remindersSnapshot = await db.collection('reminders').limit(1000).get();
+    const reminderDocs = await safeGetDocs('reminders', 500);
     let totalTaken = 0;
     let totalDue = 0;
-    remindersSnapshot.docs.forEach(d => {
+    reminderDocs.forEach(d => {
       const r = d.data();
       totalDue++;
       if (r.status === 'taken' || r.taken) totalTaken++;
     });
     const medicationAdherenceAvg = totalDue > 0
       ? Number(((totalTaken / totalDue) * 100).toFixed(1))
-      : 84.5;
+      : 0;
 
     // 9. Patient check-in entry duration avg (sec)
     let totalEntrySec = 0;
@@ -318,27 +339,27 @@ export const getAdminAnalyticsOverview = async (req, res, next) => {
       : 145;
 
     // 10. Staff Triage Flag stats (confirmed vs downgraded)
-    const alertsSnapshot = await db.collection('alerts').limit(500).get();
+    const alertDocs = await safeGetDocs('alerts', 300);
     let confirmedFlags = 0;
     let downgradedFlags = 0;
-    alertsSnapshot.docs.forEach(d => {
+    alertDocs.forEach(d => {
       const alt = d.data();
       if (alt.kind === 'triage') {
         if (alt.status === 'confirmed' || alt.verified) confirmedFlags++;
         if (alt.status === 'downgraded') downgradedFlags++;
       }
     });
-    const totalTriageFlags = confirmedFlags + downgradedFlags || 1;
+    const totalTriageFlags = confirmedFlags + downgradedFlags;
     const triageFlagStats = {
       confirmed: confirmedFlags,
       downgraded: downgradedFlags,
       total: totalTriageFlags,
-      percentConfirmed: Number(((confirmedFlags / totalTriageFlags) * 100).toFixed(1))
+      percentConfirmed: totalTriageFlags > 0 ? Number(((confirmedFlags / totalTriageFlags) * 100).toFixed(1)) : 0
     };
 
     // 11. Recent Audit Logs
-    const auditSnapshot = await db.collection('auditLogs').limit(15).get();
-    const auditLogs = auditSnapshot.docs.map(d => {
+    const auditDocs = await safeGetDocs('auditLogs', 15);
+    const auditLogs = auditDocs.map(d => {
       const data = d.data();
       let timestamp = data.timestamp;
       if (timestamp && typeof timestamp.toDate === 'function') {

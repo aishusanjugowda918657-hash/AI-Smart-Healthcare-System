@@ -14,12 +14,13 @@ export const AdminAnalyticsCharts = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await API.get(`/admin/analytics/overview?timeframe=${tf}`);
+      const res = await API.get(`/admin/analytics/overview?timeframe=${encodeURIComponent(tf)}`);
       if (res.data?.data) {
         setMetrics(res.data.data);
       }
     } catch (err) {
-      setError(err.message || 'Failed to fetch analytics');
+      setMetrics(null);
+      setError(err.response?.data?.message || err.message || 'Failed to fetch analytics');
     } finally {
       setLoading(false);
     }
@@ -44,55 +45,23 @@ export const AdminAnalyticsCharts = () => {
   }
 
   const data = metrics || {
-    totalPatients: 142,
-    totalDoctors: 8,
-    todayAppointments: 24,
-    avgWaitTimeMinutes: 16.2,
-    noShowRate: 4.2,
-    cancellationRate: 8.3,
-    medicationAdherenceAvg: 84.5,
-    entryDurationAvgSec: 145,
-    waitlistFillRate: 66.7,
-    emergenciesCount: 3,
-    totalEmergencyDelayMinutes: 45,
-    predictionAccuracy: {
-      overallMaeMinutes: 3.2,
-      sampleSize: 18,
-      byDepartment: { 'Cardiology': 2.8, 'General Medicine': 3.5, 'Pediatrics': 2.4 }
-    },
-    avgConsultationTime: {
-      overall: 14.5,
-      byVisitType: { new: 18.2, follow_up: 9.5 },
-      byDepartment: { 'Cardiology': 18.0, 'General Medicine': 12.5, 'Pediatrics': 11.0 }
-    },
-    slotUtilization: {
-      totalGenerated: 60,
-      filled: 42,
-      reopened: 6,
-      refilledByWaitlist: 4,
-      fillRatePercent: 70.0
-    },
-    triageFlagStats: {
-      confirmed: 12,
-      downgraded: 2,
-      total: 14,
-      percentConfirmed: 85.7
-    },
-    statusCounts: {
-      booked: 10,
-      checked_in: 4,
-      serving: 2,
-      completed: 18,
-      cancelled: 2,
-      no_show: 1,
-      emergency: 3
-    },
-    departmentBreakdown: [
-      { departmentId: 'Cardiology', count: 12 },
-      { departmentId: 'General Medicine', count: 18 },
-      { departmentId: 'Pediatrics', count: 8 },
-      { departmentId: 'Dermatology', count: 6 }
-    ]
+    totalPatients: 0,
+    totalDoctors: 0,
+    todayAppointments: 0,
+    avgWaitTimeMinutes: 0,
+    noShowRate: 0,
+    cancellationRate: 0,
+    medicationAdherenceAvg: 0,
+    entryDurationAvgSec: 0,
+    waitlistFillRate: 0,
+    emergenciesCount: 0,
+    totalEmergencyDelayMinutes: 0,
+    predictionAccuracy: { overallMaeMinutes: 0, sampleSize: 0, byDepartment: {} },
+    avgConsultationTime: { overall: 0, byVisitType: { new: 0, follow_up: 0 }, byDepartment: {} },
+    slotUtilization: { totalGenerated: 0, filled: 0, reopened: 0, refilledByWaitlist: 0, fillRatePercent: 0 },
+    triageFlagStats: { confirmed: 0, downgraded: 0, total: 0, percentConfirmed: 0 },
+    statusCounts: { booked: 0, checked_in: 0, serving: 0, completed: 0, cancelled: 0, no_show: 0, emergency: 0 },
+    departmentBreakdown: []
   };
 
   const maxDeptCount = Math.max(...(data.departmentBreakdown?.map(d => d.count) || [1]), 1);
@@ -188,7 +157,7 @@ export const AdminAnalyticsCharts = () => {
               return (
                 <div key={dept.departmentId} className="space-y-1">
                   <div className="flex justify-between text-xs font-semibold text-slate-700">
-                    <span>{dept.departmentId}</span>
+                    <span>{dept.departmentName || dept.departmentId}</span>
                     <span className="font-mono text-slate-500">{dept.count} appts</span>
                   </div>
                   <div className="h-3 w-full bg-slate-100 rounded-full overflow-hidden">
@@ -252,7 +221,7 @@ export const AdminAnalyticsCharts = () => {
         <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-3">
           <h4 className="font-bold text-xs uppercase tracking-wider text-slate-500">Avg Consultation Time</h4>
           <div className="flex justify-between items-baseline">
-            <span className="text-2xl font-bold text-slate-800">{data.avgConsultationTime?.overall || 14.5} min</span>
+            <span className="text-2xl font-bold text-slate-800">{data.avgConsultationTime?.overall ?? 0} min</span>
             <span className="text-xs text-slate-400">Overall Avg</span>
           </div>
           <div className="pt-2 border-t border-slate-100 space-y-1 text-xs text-slate-600">
