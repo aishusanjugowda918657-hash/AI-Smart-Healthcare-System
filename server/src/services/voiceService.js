@@ -69,6 +69,40 @@ export function sanitizeTextForSpeech(text) {
     .trim();
 }
 
+function buildSarvamProviderError(kind, status, errText = '') {
+  const isNoCredits =
+    status === 402 ||
+    /no credits|insufficient.*credit|credit.*exhaust|payment required/i.test(errText);
+  if (isNoCredits) {
+    const error = new Error(
+      `Sarvam ${kind} failed: HTTP 402 (No credits available). Please recharge Sarvam AI credits or type your message.`
+    );
+    error.code = 'SARVAM_NO_CREDITS';
+    error.statusCode = 402;
+    error.providerStatus = status;
+    return error;
+  }
+  if (status === 429) {
+    const error = new Error(`Sarvam ${kind} rate limit exceeded (HTTP 429). Please try again shortly.`);
+    error.code = 'SARVAM_RATE_LIMIT';
+    error.statusCode = 429;
+    error.providerStatus = status;
+    return error;
+  }
+  if (status === 401 || status === 403) {
+    const error = new Error(`Sarvam ${kind} authentication failed (HTTP ${status}).`);
+    error.code = 'SARVAM_AUTH_ERROR';
+    error.statusCode = 502;
+    error.providerStatus = status;
+    return error;
+  }
+  const error = new Error(`Sarvam ${kind} failed with status ${status}: ${errText}`);
+  error.code = `${kind}_PROVIDER_ERROR`;
+  error.statusCode = status >= 500 ? 502 : 400;
+  error.providerStatus = status;
+  return error;
+}
+
 /**
  * Transcribe Audio Buffer using Sarvam STT
  */
@@ -134,10 +168,7 @@ export async function transcribeAudio(audioBuffer, options = {}) {
         requestId: null
       };
     }
-    const error = new Error(`Sarvam STT failed with status ${response.status}: ${errText}`);
-    error.code = 'STT_PROVIDER_ERROR';
-    error.statusCode = response.status >= 500 ? 502 : 400;
-    throw error;
+    throw buildSarvamProviderError('STT', response.status, errText);
   }
 
   const data = await response.json();
@@ -194,10 +225,7 @@ export async function synthesizeSpeech(text, options = {}) {
 
   if (!response.ok) {
     const errText = await response.text();
-    const error = new Error(`Sarvam TTS failed with status ${response.status}: ${errText}`);
-    error.code = 'TTS_PROVIDER_ERROR';
-    error.statusCode = response.status >= 500 ? 502 : 400;
-    throw error;
+    throw buildSarvamProviderError('TTS', response.status, errText);
   }
 
   const data = await response.json();
